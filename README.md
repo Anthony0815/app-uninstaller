@@ -1,6 +1,6 @@
-# AppUninstaller v2.2
+# AppUninstaller v2.4
 
-Windows 应用卸载工具（C# WinForms 单文件，不依赖任何第三方组件）—— GitHub Dark 极客终端风界面，提供批量卸载桌面程序与 Microsoft Store 应用的能力，并对系统保留组件 / 运行库框架做了保护。
+Windows 应用卸载工具（C# WinForms 单文件，不依赖任何第三方组件）—— GitHub Dark 极客终端风界面，提供批量卸载桌面程序与 Microsoft Store 应用、强制删除残留，以及内置的 AI Agent 智能清理助手。
 
 ![界面截图](screenshot.png)
 
@@ -8,14 +8,16 @@ Windows 应用卸载工具（C# WinForms 单文件，不依赖任何第三方组
 
 - **GitHub Dark 极客界面**：[GitHub Primer](https://primer.style/foundations/color) 官方暗色令牌；英文/数字使用开源等宽字体 Cascadia Code，中文使用微软雅黑 UI；高分屏 DPI 感知，125% / 150% / 200% 缩放下文字按物理像素绘制不发糊
 - **科技感层次**：渐变标题栏 + 发光竖条 + 版本/权限徽章；渐变高亮分隔线；点阵背景；卡片四角科技角标；类型列彩色圆角徽章；激活页签下划线；渐变进度条；暗色滚动条
-- **Store 应用友好名称**：按 应用清单 DisplayName → 开始菜单名 → 安装目录名 → 包身份名 依次解析，把 `3AD8A913.xxx` 这类乱码包名显示成可读名称
+- **普通人看得懂的中文名称**：内置名称词典 + 规则库（`FriendlyCatalog`），把 `Microsoft.WindowsCalculator`、`WindowsAppRuntime.1.5`、`ASUS Aac_NBDT HAL`、`AntiCheatExpert`、`Sparse Packages` 这类看不懂的名字显示成「计算器」「Windows 应用运行时 1.5（组件库）」「华硕 AAC 降噪音频 HAL」「AntiCheatExpert 反作弊组件」「百度网盘 服务组件」等；原始名称保留在悬停提示里，搜索时原名与显示名都能搜到
 - **类型标注**：`桌面`（注册表安装）/ `Store` / `框架`（运行库）/ `系统`（Windows 保留）
 - **受保护组件保护**：
   - 点击 `系统` / `框架` 的勾选框会弹出说明原因的确认框，默认按钮为「取消」，回车不会误确认，选择「仍要选择」才会生效
   - 「全选」自动跳过受保护组件
   - 「卸载选中」的确认框会再次列出受保护组件及原因
-- **性能**：注册表与 Store 应用双路后台并行加载（先到先显示）、120ms 搜索防抖、DataGridView 双缓冲、卸载循环后台线程执行
 - **批量卸载**：静默卸载（QuietUninstallString / msiexec 静默）、可选移除 Store 预装包（移除后新用户不再预装）
+- **强制删除**：先调用原卸载程序，再按启发式规则扫描并清理残留 —— 卸载登记项、`SOFTWARE\<名称>` 同名软件键、App Paths、开机启动项（Run / RunOnce）、安装目录与同名残留文件夹、桌面 / 开始菜单快捷方式；删除前列出清单并确认，目录删除前有系统 / 用户 / 程序根目录白名单校验
+- **AI Agent 清理助手（新增）**：像 Agent 框架一样工作 —— 调用大模型 API，模型自主决定调用本机工具（列应用、扫残留、浏览文件夹、查 / 搜注册表、读文本文件、删除文件与注册表项），删除前必定弹窗让用户确认
+- **性能**：注册表与 Store 应用双路后台并行加载（先到先显示）、120ms 搜索防抖、DataGridView 双缓冲、卸载循环后台线程执行
 - **快捷键**：`Ctrl+F` 搜索、`F5` 刷新、`Esc` 清空、`↓` 从搜索框跳到列表
 
 ## 类型说明
@@ -31,10 +33,51 @@ Windows 应用卸载工具（C# WinForms 单文件，不依赖任何第三方组
 
 1. 下载 `AppUninstaller-v2.exe` 双击运行（会请求管理员权限，卸载必需）
 2. 首次运行若提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」
-3. 搜索或筛选要卸载的应用，勾选后点「卸载选中」
+3. 搜索或筛选要卸载的应用，勾选后点「卸载选中」；勾选后点「强制删除」会先卸载再清扫残留
 4. 受保护组件需单独点击勾选框，阅读原因并确认「仍要选择」
+5. 点标题栏右侧「AI 助手」打开智能清理助手（见下节）
 
 > 卸载不可逆，请谨慎操作。Store 应用只对当前用户账户生效。
+
+## AI Agent 清理助手
+
+点主界面右上角「AI 助手」按钮打开。首次打开会自动弹出「模型 API 设置」窗口（之后也可以点助手窗口右上角「设置」修改）。
+
+### 支持的模型 API
+
+界面里已内置服务商预设，选好预设 → 粘贴 API Key → 点「测试连接」→ 保存即可：
+
+| 预设 | 接口协议 | 默认地址 |
+| ---- | ---- | ---- |
+| DeepSeek | OpenAI 兼容 | `https://api.deepseek.com/v1` |
+| OpenAI | OpenAI 兼容 | `https://api.openai.com/v1` |
+| 通义千问（阿里云百炼） | OpenAI 兼容 | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| Kimi（月之暗面） | OpenAI 兼容 | `https://api.moonshot.cn/v1` |
+| 智谱 GLM | OpenAI 兼容 | `https://open.bigmodel.cn/api/paas/v4` |
+| 硅基流动 SiliconFlow | OpenAI 兼容 | `https://api.siliconflow.cn/v1` |
+| OpenRouter | OpenAI 兼容 | `https://openrouter.ai/api/v1` |
+| Ollama 本地模型 | OpenAI 兼容 | `http://localhost:11434/v1`（可留空 Key） |
+| Anthropic Claude | Anthropic 原生 | `https://api.anthropic.com` |
+| 自定义 | 两种协议任选 | 任意兼容 `/chat/completions` 或 `/v1/messages` 的地址 |
+
+### Agent 工具（模型可自主调用）
+
+| 工具 | 作用 |
+| ---- | ---- |
+| `list_installed_apps` | 列出已安装应用（可按关键词过滤） |
+| `scan_leftovers` | 对指定桌面应用做残留启发式扫描 |
+| `add_leftover_candidate` | 把扫描没覆盖到的可疑残留加入该应用的「强制删除」候选 |
+| `list_folder` / `search_files` / `get_path_info` | 浏览文件夹、按名称搜索文件、查看路径信息 |
+| `read_text_file` | 读取文本类文件前若干字节（确认内容） |
+| `registry_query` / `find_registry` | 读取注册表项、按关键词搜索注册表 |
+| `delete_path` / `delete_registry_key` / `delete_registry_value` | 删除文件 / 文件夹 / 注册表项 / 注册表值（**每次都会弹窗确认**） |
+
+### 安全边界
+
+- 所有删除工具在执行前都会弹出确认框，写明要删的完整路径与理由，默认按钮为「取消」；用户拒绝后模型不会再重试同一目标
+- 本地硬性校验：禁止删除 Windows 目录、盘符根、Program Files / ProgramData / 用户目录等根目录，以及过短或通用名目录；禁止删除 `.sys` / `.drv` 驱动文件；注册表只允许 `SOFTWARE\` 下的软件专属键、卸载登记项（`...\CurrentVersion\Uninstall\<项>`）与开机启动项值（`...\CurrentVersion\Run` 下的值），`SOFTWARE\Microsoft`、`SOFTWARE\Classes` 等系统区域与 Run / RunOnce / Uninstall 容器键本身都拒绝操作
+- 配置（含 API Key）保存在本机 `%APPDATA%\AppUninstaller\ai.cfg`，不会写入程序目录，也不会随程序打包分发；请不要把该文件或截图分享给他人
+- 模型请求只发送到你填写的 API 地址；Ollama 本地模型可完全离线运行
 
 ## 重新编译
 

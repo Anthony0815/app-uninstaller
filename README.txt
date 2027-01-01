@@ -1,4 +1,4 @@
-应用卸载工具 AppUninstaller v2.2（极客版）
+应用卸载工具 AppUninstaller v2.4（极客版 · 含 AI Agent 清理助手）
 ================================
 
 文件说明
@@ -6,11 +6,13 @@
 AppUninstaller-v2.exe   主程序（Windows 图形界面，双击运行）
 AppUninstaller-v2.cs    源码（需要重新编译时使用）
 README.txt              本说明
+screenshot.png          界面截图（可选）
 
 运行环境
 --------------------------------
 Windows 10 / 11（64 位或 32 位）
 依赖系统自带的 .NET Framework 4.6.2 及以上（Win10 / Win11 均自带），无需安装任何东西。
+AI 功能需要能访问你填写的模型 API 地址；使用本地 Ollama 可以完全离线。
 
 界面（GitHub Dark 极客终端风格 + 科技感层次）
 --------------------------------
@@ -26,7 +28,7 @@ Windows 10 / 11（64 位或 32 位）
 标题栏      Win11 / Win10 暗色标题栏（DWM 属性）+ 暗色滚动条
 层次设计    主背景纵向渐变 + 点阵网格
             顶部渐变标题栏：发光竖条、版本 chip、权限徽章（圆点 + 文字）、
-            底部透明→蓝→青渐变高亮线
+            「AI 助手」按钮、搜索框、底部透明→蓝→青渐变高亮线
             工具栏激活页签：蓝色底 + 底边高亮条
             列表卡片：细边框 + 四角青色科技角标 + 标题条
             （// INSTALLED PACKAGES + 数量 chip + 类型图例）
@@ -40,24 +42,34 @@ Windows 10 / 11（64 位或 32 位）
 
 界面功能
 --------------------------------
-搜索框          按名称 / 包名 / 发布者实时筛选（Ctrl+F 聚焦，Esc 清空，Enter 立即筛选）
+搜索框          按名称 / 原名 / 包名 / 发布者实时筛选（Ctrl+F 聚焦，Esc 清空）
 类型筛选        全部 / 桌面程序 / Store 应用，按钮上显示各自数量
 全选 / 清空选择 一键勾选或取消当前显示的条目（全选会跳过受保护组件）
 列表            勾选框多选；点击列头按该列排序；可拖动调整列宽与列顺序；
-                行悬停高亮；Store 应用名称悬停显示包名 / 包全名
+                行悬停高亮；悬停名称显示原名 / 发布者 / 安装位置 / 包名
 卸载选中        红色按钮，未勾选时禁用，勾选后显示已选数量
+强制删除        先调用原卸载程序，再按启发式规则扫描残留并清理（详见下节）
+AI 助手         标题栏搜索框左侧按钮，打开 AI Agent 清理助手（详见下节）
 状态栏          状态灯 + 状态文本 + TOTAL / SHOWN / SELECTED 统计 + 渐变进度条
 快捷键          Ctrl+F 搜索，F5 刷新，搜索框内 Esc 清空 / ↓ 跳到列表
 
-Store 应用名称解析
+应用名称解析（让普通用户看得懂）
 --------------------------------
-Windows 的 Store 包身份名往往是 3AD8A913.xxx、GUID 这类看不懂的字符串。
-本工具按以下顺序解析友好名称并显示：
-  1) 应用清单 DisplayName
-  2) 开始菜单名称（Get-StartApps）
-  3) 安装目录名（去掉发行者后缀）
-  4) 原包名
-发布者同样取自清单 PublisherDisplayName。
+Windows 的 Store 包身份名往往是 3AD8A913.xxx、GUID 这类看不懂的字符串；
+注册表里的组件名也常是 Microsoft.WindowsCalculator、WindowsAppRuntime.1.5、
+ASUS Aac_NBDT HAL、AntiCheatExpert 这类英文 / 技术名。
+本工具按以下顺序把名称转成中文可读名称：
+  1) 内置词典：约 40 个 Windows / Store 系统组件、常用应用（计算器、画图、
+     记事本、照片、截图工具、终端、媒体播放器、时钟、录音机、便笺、手机连接、
+     应用商店、Xbox Game Bar 等），以及华硕 / Office / Python / VC++ 常见组件
+  2) 规则库：Windows 应用运行时（WindowsAppRuntime x.y）、WinUI XAML 组件库、
+     C++ UWP 运行库、.NET 框架包、微软手写识别组件、Python X 组件（文档 /
+     可执行文件 / 标准库 / pip 引导组件…）、Visual C++ 2015-2022 运行库、
+     华硕 / AURA 外设与灯效组件等
+  3) 技术名兜底：仍未匹配的系统 / 框架组件显示为「Windows 系统组件 · 原包名」
+     或「运行库 · 原名」
+  4) 原始名称不会丢失：搜索时原名与显示名都能搜到；悬停名称单元格可看到原名、
+     发布者、安装位置、包名、包全名；残留扫描仍按系统原名匹配
 
 类型列含义
 --------------------------------
@@ -82,6 +94,75 @@ Store   普通 Store 应用
 移除 Store 预装包     同时从系统映像移除该 Store 应用（按包身份名匹配），
                       新用户不再预装
 
+强制删除（卸载 + 清扫残留）
+--------------------------------
+勾选要清理的应用后点「强制删除」：
+① 先尝试调用原卸载程序 / 移除 Store 包（失败也不影响后续清理）；
+② 按启发式规则扫描残留并列出清单，确认后逐项清理：
+   · 卸载登记项本身（HKLM / HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\...）
+   · SOFTWARE\<名称> 同名软件键（64 位 / 32 位 / 当前用户）
+   · App Paths 中指向安装目录的项
+   · 开机启动项 Run / RunOnce 中属于该软件的项
+   · 安装目录及常见目录（Program Files、Program Files (x86)、ProgramData、
+     LocalAppData、LocalAppData\Programs、AppData）下的同名文件夹
+   · 桌面 / 开始菜单中的同名快捷方式
+安全边界：Windows 目录、盘符根、Program Files / ProgramData / 用户目录等
+根目录，以及 temp、tools、common 这类通用名目录一律跳过不删。
+AI Agent 补充的候选残留（见下节）也会并入强制删除清单一起确认。
+
+AI Agent 清理助手
+--------------------------------
+点主界面右上角「AI 助手」打开。首次使用会自动弹出「模型 API 设置」窗口：
+选服务商预设 → 填 API Key → 点「测试连接」→ 保存。之后也能在助手窗口
+右上角「设置」里修改。
+
+内置服务商预设（OpenAI 兼容 / Anthropic 原生两种协议）：
+  DeepSeek              https://api.deepseek.com/v1
+  OpenAI                https://api.openai.com/v1
+  通义千问（阿里云百炼） https://dashscope.aliyuncs.com/compatible-mode/v1
+  Kimi（月之暗面）       https://api.moonshot.cn/v1
+  智谱 GLM               https://open.bigmodel.cn/api/paas/v4
+  硅基流动 SiliconFlow   https://api.siliconflow.cn/v1
+  OpenRouter            https://openrouter.ai/api/v1
+  Anthropic Claude      https://api.anthropic.com （原生 /v1/messages 接口）
+  Ollama 本地模型        http://localhost:11434/v1 （可留空 Key）
+  自定义                任意兼容 /chat/completions 或 /v1/messages 的地址
+最大自动步数可选 8 / 12 / 20 步（一轮对话内模型最多连续调用工具的轮数）。
+
+Agent 工作方式（与 Agent 框架一致的循环）：
+  你的问题 → 模型思考 → 自主决定调用哪些本地工具 → 工具在本机执行并返回结果
+  → 模型看到结果再决定下一步，直到给出结论或达到最大步数。
+
+模型可调用的工具：
+  list_installed_apps       列出已安装应用（可按关键词过滤）
+  scan_leftovers            对指定桌面应用做残留启发式扫描
+  add_leftover_candidate    把扫描没覆盖到的可疑残留加入该应用的强制删除候选
+  list_folder               列出文件夹内容
+  search_files              按名称关键词搜索文件 / 文件夹（最多 4 层）
+  get_path_info             查看路径是否存在、大小、条目数、时间
+  read_text_file            读取文本类文件内容（确认用途）
+  registry_query            读取注册表项（只读）
+  find_registry             按关键词搜索卸载登记项与 SOFTWARE 一级子键
+  delete_path               删除文件 / 文件夹（弹窗确认）
+  delete_registry_key       删除注册表项（弹窗确认）
+  delete_registry_value     删除注册表值，如开机启动项（弹窗确认）
+
+安全边界（务必了解）：
+  · 所有删除工具在执行前都会弹出确认框，写明要删的完整路径和模型给出的理由，
+    默认按钮是「取消」；你点「允许删除」才会删除，拒绝后模型不会重试同一目标。
+  · 本地硬性校验（不依赖模型自觉）：
+    - 文件夹：拒绝 Windows 目录、盘符根、Program Files / ProgramData /
+      用户目录等根目录，通用名目录（temp、tools、common 等）与过短路径
+    - 文件：拒绝 Windows 目录下、盘符根目录下、.sys / .drv 驱动文件，
+      单独的程序 / 库文件（.exe / .dll / .mui）不允许作为残留文件删除
+    - 注册表：只允许 SOFTWARE\ 下的软件专属键（至少两级）、卸载登记项
+      （...\CurrentVersion\Uninstall\<项>）与开机启动项值；SOFTWARE\Microsoft、
+      SOFTWARE\Classes、SOFTWARE\Policies 等系统区域一律拒绝；
+      Run / RunOnce / Uninstall 容器键本身不可删除
+  · 配置（含 API Key）保存在本机 %APPDATA%\AppUninstaller\ai.cfg，
+    不写入程序目录；分享程序或截图时不要带上该文件 / Key。
+  · 请求只发往你填写的 API 地址；Ollama 本地模型可完全离线。
+
 性能优化
 --------------------------------
 · 注册表与 Store 应用读取放到后台线程并行执行，界面不卡顿、可立即操作；
@@ -90,16 +171,19 @@ Store   普通 Store 应用
 · 列表启用双缓冲、批量挂起布局；勾选统计避免重复 O(n²) 计算
 · 去除 Application.DoEvents 反模式，卸载循环在后台线程执行，
   通过消息队列回调更新进度
+· AI 请求与工具执行在后台线程进行，界面不卡顿，可随时点「停止」
 
 注意事项
 --------------------------------
-1. 卸载不可逆，请先用不重要的软件试用。
+1. 卸载 / 强制删除不可逆，请先用不重要的软件试用。
 2. 不要卸载驱动、运行库、Microsoft Store 本体等系统组件；
    受保护组件已加确认保护，但仍请谨慎选择“仍要选择”。
 3. Store 应用只对当前用户账户生效。
 4. 首次运行时 Windows 可能提示“Windows 已保护你的电脑”：
    点“更多信息” → “仍要运行”。
 5. 部分卸载程序会另起进程并立即返回，点“刷新”确认是否真的卸载成功。
+6. AI Agent 由大模型决定调用哪个工具，虽然所有删除都必须人工确认且带本地
+   安全校验，仍请看清弹窗里的路径与理由后再点「允许删除」。
 
 重新编译（可选）
 --------------------------------

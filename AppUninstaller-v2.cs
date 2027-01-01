@@ -3,10 +3,14 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Globalization;
+using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -795,11 +799,2690 @@ namespace AppUninstaller
         }
     }
 
+    // ---------- 可读名称：把包名 / 技术名翻译成普通用户能看懂的显示名 ----------
+
+    internal static class FriendlyCatalog
+    {
+        private static readonly Dictionary<string, string> ExactPackages = BuildExactPackages();
+        private static readonly Dictionary<string, string> ExactDesktop = BuildExactDesktop();
+        private static readonly Dictionary<string, string> PythonParts = BuildPythonParts();
+
+        public static string Resolve(string raw, string packageName, string kind)
+        {
+            string value;
+            if (!string.IsNullOrEmpty(packageName) && ExactPackages.TryGetValue(packageName, out value))
+            {
+                return value;
+            }
+            if (!string.IsNullOrEmpty(packageName))
+            {
+                string ruled = RuleByPackage(packageName);
+                if (ruled.Length > 0)
+                {
+                    return ruled;
+                }
+            }
+            string text = raw ?? string.Empty;
+            if (text.Length > 0 && ExactDesktop.TryGetValue(text, out value))
+            {
+                return value;
+            }
+            string ruledRaw = RuleByRaw(text);
+            if (ruledRaw.Length > 0)
+            {
+                return ruledRaw;
+            }
+            return TechnicalFallback(text, kind);
+        }
+
+        private static string RuleByPackage(string name)
+        {
+            Match m;
+            m = Regex.Match(name, @"^Microsoft\.WindowsAppRuntime\.(\d+(?:\.\d+)?)$");
+            if (m.Success) return "Windows 应用运行时 " + m.Groups[1].Value + "（组件库）";
+            m = Regex.Match(name, @"^Microsoft\.WindowsAppRuntime\.CBS\.(.+)$");
+            if (m.Success) return "Windows 应用运行时 CBS " + m.Groups[1].Value + "（系统组件库）";
+            m = Regex.Match(name, @"^Microsoft\.WinAppRuntime\.DDLM\.(.+)$");
+            if (m.Success) return "Windows 应用运行时 DDLM（组件）";
+            m = Regex.Match(name, @"^MicrosoftCorporationII\.WinAppRuntime\.Main\.(.+)$");
+            if (m.Success) return "Windows 应用运行时主组件 " + m.Groups[1].Value;
+            if (name == "MicrosoftCorporationII.WinAppRuntime.Singleton") return "Windows 应用运行时单例组件";
+            m = Regex.Match(name, @"^Microsoft\.UI\.Xaml\.(\d+(?:\.\d+)?)$");
+            if (m.Success) return "WinUI XAML 界面组件库 " + m.Groups[1].Value;
+            if (name == "Microsoft.UI.Xaml.CBS") return "WinUI XAML 界面组件库（系统）";
+            if (name == "Microsoft.VCLibs.140.00") return "Microsoft Visual C++ UWP 运行库";
+            if (name == "Microsoft.VCLibs.140.00.UWPDesktop") return "Microsoft Visual C++ UWP 桌面运行库";
+            m = Regex.Match(name, @"^Microsoft\.NET\.Native\.Framework\.(.+)$");
+            if (m.Success) return "Microsoft .NET Native 框架包 " + m.Groups[1].Value;
+            m = Regex.Match(name, @"^Microsoft\.NET\.Native\.Runtime\.(.+)$");
+            if (m.Success) return "Microsoft .NET Native 运行时包 " + m.Groups[1].Value;
+            if (name == "Microsoft.Services.Store.Engagement") return "Microsoft Store 互动组件";
+            if (name.StartsWith("Microsoft.Ink.Handwriting.", StringComparison.OrdinalIgnoreCase))
+            {
+                return "微软手写识别组件（" + name.Substring("Microsoft.Ink.Handwriting.".Length) + "）";
+            }
+            if (name.StartsWith("OpenAI.CodexPrimaryRuntime", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Codex 主运行时（组件库）";
+            }
+            m = Regex.Match(name, @"^Microsoft\.AIFabric\.CBS\.(.+)$");
+            if (m.Success) return "Windows AI 组件库 " + m.Groups[1].Value;
+            if (name == "Microsoft.Windows.AugLoop.CBS") return "Windows 后台更新组件（AugLoop）";
+            return string.Empty;
+        }
+
+        private static string RuleByRaw(string raw)
+        {
+            if (raw.Length == 0)
+            {
+                return string.Empty;
+            }
+            Match m;
+            m = Regex.Match(raw, @"^Python ([\d.]+) (.+?) \((64-bit|32-bit)\)$");
+            if (m.Success)
+            {
+                string part;
+                if (!PythonParts.TryGetValue(m.Groups[2].Value, out part))
+                {
+                    part = m.Groups[2].Value;
+                }
+                return "Python " + m.Groups[1].Value + " 组件：" + part + "（" + (m.Groups[3].Value == "64-bit" ? "64 位" : "32 位") + "）";
+            }
+            m = Regex.Match(raw, @"^Python ([\d.]+) \((64-bit|32-bit)\)$");
+            if (m.Success)
+            {
+                return "Python " + m.Groups[1].Value + "（" + (m.Groups[2].Value == "64-bit" ? "64 位" : "32 位") + "）";
+            }
+            if (raw == "Python Launcher") return "Python 启动器";
+            m = Regex.Match(raw, @"^TAP-Windows (.+)$");
+            if (m.Success) return "TAP-Windows 虚拟网卡驱动 " + m.Groups[1].Value;
+            m = Regex.Match(raw, @"^Microsoft \.NET Runtime - (.+) \(x64\)$");
+            if (m.Success) return "Microsoft .NET 运行时 " + m.Groups[1].Value + "（x64）";
+            m = Regex.Match(raw, @"^Microsoft \.NET Host - (.+) \(x64\)$");
+            if (m.Success) return "Microsoft .NET 运行时主机 " + m.Groups[1].Value + "（x64）";
+            m = Regex.Match(raw, @"^Microsoft \.NET Host FX Resolver - (.+) \(x64\)$");
+            if (m.Success) return "Microsoft .NET 主机 FX 解析器 " + m.Groups[1].Value + "（x64）";
+            m = Regex.Match(raw, @"^Microsoft Visual C\+\+ (\d{4})\s+(x64|x86) Redistributable - (.+)$");
+            if (m.Success) return "Microsoft Visual C++ " + m.Groups[1].Value + " 运行库（" + m.Groups[2].Value + "）";
+            m = Regex.Match(raw, @"^Microsoft Visual C\+\+ v14 Redistributable \((x64|x86)\) - (.+)$");
+            if (m.Success) return "Microsoft Visual C++ 2015-2022 运行库（" + m.Groups[1].Value + "）";
+            m = Regex.Match(raw, @"^Microsoft Visual C\+\+ 2022 (X64|X86) (Minimum|Additional) Runtime - (.+)$");
+            if (m.Success)
+            {
+                string part = m.Groups[2].Value == "Minimum" ? "最小运行库" : "附加运行库";
+                return "Microsoft Visual C++ 2022 " + part + "（" + m.Groups[1].Value + "）";
+            }
+            m = Regex.Match(raw, @"^Office 16 Click-to-Run (.+)$");
+            if (m.Success)
+            {
+                string part = m.Groups[1].Value;
+                if (part == "Extensibility Component") part = "扩展组件";
+                else if (part == "Localization Component") part = "本地化组件";
+                return "Office 即点即用组件（" + part + "）";
+            }
+            if (raw.StartsWith("ASUS ", StringComparison.OrdinalIgnoreCase)) return "华硕 " + raw.Substring(5);
+            if (raw.StartsWith("AURA ", StringComparison.OrdinalIgnoreCase)) return "华硕 AURA 灯效组件";
+            return string.Empty;
+        }
+
+        private static string TechnicalFallback(string raw, string kind)
+        {
+            if (raw.Length == 0 || !LooksTechnical(raw))
+            {
+                return raw;
+            }
+            if (kind == "系统") return "Windows 系统组件 · " + raw;
+            if (kind == "框架") return "运行库 · " + raw;
+            return raw;
+        }
+
+        private static bool LooksTechnical(string s)
+        {
+            bool hasSpace = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c >= 0x4E00) return false;
+                if (c == ' ') hasSpace = true;
+            }
+            return !hasSpace;
+        }
+
+        private static Dictionary<string, string> BuildPythonParts()
+        {
+            Dictionary<string, string> d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            d["Documentation"] = "文档";
+            d["Executables"] = "可执行文件";
+            d["Test Suite"] = "测试套件";
+            d["Core Interpreter"] = "核心解释器";
+            d["Development Libraries"] = "开发库";
+            d["Tcl/Tk Support"] = "Tcl/Tk 支持";
+            d["Standard Library"] = "标准库";
+            d["pip Bootstrap"] = "pip 引导组件";
+            return d;
+        }
+
+        private static Dictionary<string, string> BuildExactDesktop()
+        {
+            Dictionary<string, string> d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // 华硕预装驱动 / 服务组件
+            d["AI Noise Cancelation Audio Software"] = "华硕 AI 降噪音频软件";
+            d["ASUS Aac_NBDT HAL"] = "华硕音频驱动组件（Aac_NBDT HAL）";
+            d["ASUS Aac_GmAcc HAL"] = "华硕音频加速组件（Aac_GmAcc HAL）";
+            d["ASUS Ambient HAL"] = "华硕环境光感应组件（Ambient HAL）";
+            d["ASUS Mouse HAL"] = "华硕鼠标驱动组件（Mouse HAL）";
+            d["ASUS Keyboard HAL"] = "华硕键盘驱动组件（Keyboard HAL）";
+            d["ASUS Hotplug Controller"] = "华硕热插拔控制器";
+            d["ASUS MS Control"] = "华硕键鼠控制组件（MS Control）";
+            d["ASUS Monitor Control"] = "华硕显示器控制组件";
+            d["ASUS Smart Display Control"] = "华硕智能显示控制";
+            d["ASUS Framework Service"] = "华硕框架服务";
+            d["ASUS Update Helper"] = "华硕更新助手";
+            d["ASUS Aura SDK"] = "华硕 AURA 灯效 SDK";
+            d["AURA Service"] = "华硕 AURA 灯效服务";
+            d["AURA lighting effect add-on"] = "华硕 AURA 灯效插件（32 位）";
+            d["AURA lighting effect add-on x64"] = "华硕 AURA 灯效插件（64 位）";
+            d["Armoury Crate Service"] = "Armoury Crate 奥创中心服务";
+            d["ROG Live Service"] = "ROG 玩家国度服务";
+            d["GameSDK Service"] = "华硕 GameSDK 游戏服务";
+            d["GlideX Service Installer"] = "华硕 GlideX 跨屏服务安装器";
+            // 其他技术名
+            d["AntiCheatExpert"] = "AntiCheatExpert 反作弊组件";
+            d["Office 16 Click-to-Run Extensibility Component"] = "Office 即点即用扩展组件";
+            d["Office 16 Click-to-Run Localization Component"] = "Office 即点即用本地化组件";
+            d["Microsoft 365 - zh-cn"] = "Microsoft 365（中文版）";
+            d["Microsoft Edge WebView2 Runtime"] = "Microsoft Edge WebView2 网页运行时";
+            d["Microsoft Edge Update"] = "Microsoft Edge 更新服务";
+            d["Microsoft Visual Studio Code (User)"] = "Visual Studio Code（用户版）";
+            return d;
+        }
+
+        private static Dictionary<string, string> BuildExactPackages()
+        {
+            Dictionary<string, string> d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // Windows 内置应用
+            d["Microsoft.WindowsCalculator"] = "计算器";
+            d["Microsoft.Paint"] = "画图";
+            d["Microsoft.WindowsNotepad"] = "记事本";
+            d["Microsoft.Windows.Photos"] = "照片";
+            d["Microsoft.ScreenSketch"] = "截图工具";
+            d["Microsoft.WindowsTerminal"] = "终端";
+            d["Microsoft.WindowsCamera"] = "相机";
+            d["Microsoft.ZuneMusic"] = "媒体播放器";
+            d["Microsoft.ZuneVideo"] = "电影和电视";
+            d["Microsoft.WindowsAlarms"] = "时钟（闹钟）";
+            d["Microsoft.WindowsSoundRecorder"] = "录音机";
+            d["Microsoft.WindowsMaps"] = "地图";
+            d["Microsoft.BingWeather"] = "天气";
+            d["Microsoft.BingSearch"] = "必应搜索（网页组件）";
+            d["Microsoft.MicrosoftStickyNotes"] = "便笺";
+            d["Microsoft.Todos"] = "Microsoft To Do（待办）";
+            d["Microsoft.YourPhone"] = "手机连接";
+            d["Microsoft.WindowsFeedbackHub"] = "反馈中心";
+            d["Microsoft.GetHelp"] = "获取帮助";
+            d["Microsoft.MicrosoftSolitaireCollection"] = "纸牌合集";
+            d["Microsoft.WindowsStore"] = "Microsoft Store（应用商店）";
+            d["Microsoft.StorePurchaseApp"] = "Microsoft Store 购买组件";
+            d["Microsoft.DesktopAppInstaller"] = "应用安装程序（winget）";
+            d["Microsoft.Windows.SecHealthUI"] = "Windows 安全中心";
+            d["Microsoft.6365217CE6EB4"] = "Microsoft Defender 安全中心";
+            d["Windows.CBSPreview"] = "系统预览组件（CBS）";
+            d["windows.immersivecontrolpanel"] = "Windows 设置";
+            d["Windows.PrintDialog"] = "打印对话框";
+            d["Microsoft.Windows.CapturePicker"] = "截图选择器";
+            d["Microsoft.Windows.PinningConfirmationDialog"] = "固定确认对话框";
+            d["Microsoft.Windows.XGpuEjectDialog"] = "显卡弹出对话框";
+            // Windows 系统组件（受保护）
+            d["Microsoft.Windows.StartMenuExperienceHost"] = "开始菜单组件";
+            d["Microsoft.Windows.ShellExperienceHost"] = "桌面外壳组件（系统界面）";
+            d["Microsoft.Windows.Search"] = "Windows 搜索";
+            d["Microsoft.Windows.CloudExperienceHost"] = "Windows 云体验组件";
+            d["Microsoft.Windows.ContentDeliveryManager"] = "系统内容管理（锁屏/推荐）";
+            d["Microsoft.Windows.OOBENetworkCaptivePortal"] = "网络登录组件（OOBE）";
+            d["Microsoft.Windows.OOBENetworkConnectionFlow"] = "联网流程组件（OOBE）";
+            d["Microsoft.Windows.Apprep.ChxApp"] = "应用就绪组件（ChxApp）";
+            d["Microsoft.Windows.PrintQueueActionCenter"] = "打印队列组件";
+            d["Microsoft.Windows.NarratorQuickStart"] = "讲述人入门";
+            d["Microsoft.Windows.ParentalControls"] = "家长控制组件";
+            d["Microsoft.Windows.PeopleExperienceHost"] = "人脉组件";
+            d["Microsoft.ECApp"] = "Windows 辅助组件（ECApp）";
+            d["Microsoft.LockApp"] = "锁屏界面";
+            d["Microsoft.AAD.BrokerPlugin"] = "微软账户登录插件";
+            d["Microsoft.AccountsControl"] = "微软账户控制组件";
+            d["Microsoft.AsyncTextService"] = "异步文本输入服务";
+            d["Microsoft.BioEnrollment"] = "Windows Hello 生物识别注册";
+            d["Microsoft.CredDialogHost"] = "凭据对话框组件";
+            d["Microsoft.MicrosoftEdgeDevToolsClient"] = "Edge 开发者工具客户端";
+            d["Microsoft.Win32WebViewHost"] = "网页视图宿主（系统）";
+            d["MicrosoftXboxGameCallableUI"] = "Xbox 游戏界面组件";
+            d["Microsoft.XboxGameCallableUI"] = "Xbox 游戏界面组件";
+            d["Microsoft.Xbox.TCUI"] = "Xbox 界面组件";
+            d["Microsoft.XboxIdentityProvider"] = "Xbox 登录组件";
+            d["Microsoft.XboxSpeechToTextOverlay"] = "Xbox 语音转文字组件";
+            d["MicrosoftWindows.Client.Photon"] = "Windows 核心界面组件";
+            d["MicrosoftWindows.Client.CBS"] = "Windows 任务栏/开始菜单组件";
+            d["MicrosoftWindows.Client.Core"] = "Windows 核心组件";
+            d["MicrosoftWindows.Client.CoreAI"] = "Windows AI 组件";
+            d["MicrosoftWindows.Client.FileExp"] = "文件资源管理器组件";
+            d["MicrosoftWindows.Client.OOBE"] = "Windows 初始设置组件";
+            d["MicrosoftWindows.Client.WebExperience"] = "Windows 网页体验包（小组件）";
+            d["MicrosoftWindows.CrossDevice"] = "跨设备互联组件";
+            d["MicrosoftWindows.UndockedDevKit"] = "Windows 开发工具包（UDK）";
+            d["MicrosoftWindows.Speech.zh-CN.1"] = "中文（简体）语音包";
+            d["Microsoft.LanguageExperiencePackzh-CN"] = "中文（简体）本地体验包";
+            d["MicrosoftWindows.NarratorExtension-OutlookWebApp"] = "讲述人扩展（Outlook 网页版）";
+            d["MicrosoftWindows.NarratorExtension-Word"] = "讲述人扩展（Word）";
+            d["Microsoft.Windows.AugLoop.CBS"] = "Windows 后台更新组件（AugLoop）";
+            d["MicrosoftWindows.57242383.Tasbar"] = "Windows 任务栏组件（Tasbar）";
+            d["MicrosoftWindows.61869836.InpApp"] = "Windows 输入组件（InpApp）";
+            d["MicrosoftWindows.61869721.Livtop"] = "Windows 桌面组件（Livtop）";
+            d["MicrosoftWindows.61869722.Speion"] = "Windows 语音组件（Speion）";
+            d["MicrosoftWindows.61869720.Voiess"] = "Windows 语音组件（Voiess）";
+            d["Microsoft.Ink.Handwriting.Main.zh-Hans.1.0"] = "微软手写识别组件（简体中文）";
+            d["Microsoft.Ink.Handwriting.zh-Hans.1.0"] = "微软手写识别数据（简体中文）";
+            // 普通 Store 应用
+            d["Microsoft.OutlookForWindows"] = "Outlook（邮件）";
+            d["MSTeams"] = "Microsoft Teams（协作）";
+            d["Microsoft.GamingApp"] = "Xbox";
+            d["Microsoft.XboxGamingOverlay"] = "Xbox Game Bar（游戏栏）";
+            d["Microsoft.Windows.DevHome"] = "Dev Home（开发主页）";
+            d["Microsoft.PowerAutomateDesktop"] = "Power Automate（自动化）";
+            d["Microsoft.MicrosoftPCManager"] = "Microsoft PC 管家";
+            d["Microsoft.OneDriveSync"] = "OneDrive（云盘）";
+            d["MicrosoftCorporationII.MicrosoftFamily"] = "Microsoft Family（家庭）";
+            d["MicrosoftCorporationII.QuickAssist"] = "Quick Assist（远程协助）";
+            d["Clipchamp.Clipchamp"] = "Clipchamp（视频剪辑）";
+            d["Microsoft.WidgetsPlatformRuntime"] = "小组件平台运行时";
+            d["Microsoft.ApplicationCompatibilityEnhancements"] = "应用兼容性增强组件";
+            d["Microsoft.StartExperiencesApp"] = "Windows 推荐内容组件";
+            d["Microsoft.HEIFImageExtension"] = "HEIF 图片解码扩展";
+            d["Microsoft.HEVCVideoExtension"] = "HEVC 视频解码扩展";
+            d["Microsoft.WebpImageExtension"] = "WebP 图片解码扩展";
+            d["Microsoft.RawImageExtension"] = "RAW 图片解码扩展";
+            d["Microsoft.AVCEncoderVideoExtension"] = "AVC 视频编码扩展";
+            d["Microsoft.VP9VideoExtensions"] = "VP9 视频解码扩展";
+            d["Microsoft.WebMediaExtensions"] = "网页媒体扩展";
+            d["NVIDIACorp.NVIDIAControlPanel"] = "NVIDIA 控制面板";
+            d["RealtekSemiconductorCorp.RealtekAudioControl"] = "Realtek 音频控制台";
+            d["BaiduNetdisk.DesktopSyncClient"] = "百度网盘（同步组件）";
+            d["Microsoft.VisualStudioCode"] = "Visual Studio Code";
+            d["OpenAI.Codex"] = "ChatGPT（OpenAI）";
+            d["AppUp.IntelOptaneMemoryandStorageManagement"] = "英特尔 傲腾内存与存储管理";
+            d["AppUp.IntelArcSoftware"] = "英特尔 显卡软件（Arc）";
+            d["DolbyLaboratories.DolbyAccess"] = "Dolby Access（杜比音效）";
+            d["DolbyLaboratories.DolbyDigitalPlusDecoderOEM"] = "Dolby Digital Plus 音频解码器";
+            d["B9ECED6F.ScreenPadMaster"] = "华硕 ScreenPad 副屏组件";
+            d["B9ECED6F.ASUSPCAssistant"] = "华硕电脑管家";
+            d["B9ECED6F.Glidex"] = "华硕 GlideX 跨屏协作";
+            d["B9ECED6F.ArmouryCrate"] = "Armoury Crate 奥创中心";
+            d["ASUS.PersonalStorage.ShellExt"] = "华硕个人存储扩展（资源管理器）";
+            d["Microsoft.Winget.Source"] = "winget 软件源（Windows 包管理器）";
+            // 伴随组件 / Sparse Package
+            d["3AD8A913.49937325EFC59"] = "百度网盘 服务组件";
+            d["ASUSAmbientHAL64"] = "Armoury Crate 组件（华硕环境光）";
+            d["qqextension"] = "QQ 扩展组件";
+            d["wpsappext1"] = "WPS 扩展组件 1";
+            d["wpsappext2"] = "WPS 扩展组件 2";
+            d["wpsappext3"] = "WPS 扩展组件 3";
+            d["ksystemsharehostzhCN"] = "WPS 系统分享组件";
+            d["WeixinShare"] = "微信 分享组件";
+            d["WorkBuddyShareTarget"] = "WorkBuddy 分享组件";
+            d["Microsoft.Office.ActionsServer"] = "Office 后台操作组件";
+            d["Microsoft.OfficePushNotificationUtility"] = "Office 推送通知组件";
+            d["aimgr"] = "Microsoft 365 本地 AI 管理器";
+            d["903DB504.store"] = "腾讯视频 极速播放组件";
+            return d;
+        }
+    }
+
+    // ---------- 迷你 JSON 解析 / 序列化（无第三方依赖） ----------
+
+    internal static class MiniJson
+    {
+        public static object Parse(string text)
+        {
+            int i = 0;
+            return ParseValue(text ?? string.Empty, ref i);
+        }
+
+        private static void SkipWs(string s, ref int i)
+        {
+            while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+        }
+
+        private static object ParseValue(string s, ref int i)
+        {
+            SkipWs(s, ref i);
+            if (i >= s.Length) return null;
+            char c = s[i];
+            if (c == '{') return ParseObject(s, ref i);
+            if (c == '[') return ParseArray(s, ref i);
+            if (c == '"') return ParseString(s, ref i);
+            if (c == 't' && string.CompareOrdinal(s, i, "true", 0, 4) == 0) { i += 4; return true; }
+            if (c == 'f' && string.CompareOrdinal(s, i, "false", 0, 5) == 0) { i += 5; return false; }
+            if (c == 'n' && string.CompareOrdinal(s, i, "null", 0, 4) == 0) { i += 4; return null; }
+            return ParseNumber(s, ref i);
+        }
+
+        private static string ParseString(string s, ref int i)
+        {
+            StringBuilder sb = new StringBuilder();
+            i++;
+            while (i < s.Length)
+            {
+                char c = s[i++];
+                if (c == '"') break;
+                if (c != '\\') { sb.Append(c); continue; }
+                if (i >= s.Length) break;
+                char e = s[i++];
+                if (e == 'n') sb.Append('\n');
+                else if (e == 'r') sb.Append('\r');
+                else if (e == 't') sb.Append('\t');
+                else if (e == 'b') sb.Append('\b');
+                else if (e == 'f') sb.Append('\f');
+                else if (e == 'u' && i + 4 <= s.Length)
+                {
+                    int code;
+                    if (int.TryParse(s.Substring(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code)) sb.Append((char)code);
+                    i += 4;
+                }
+                else sb.Append(e);
+            }
+            return sb.ToString();
+        }
+
+        private static object ParseNumber(string s, ref int i)
+        {
+            int start = i;
+            while (i < s.Length && "+-0123456789.eE".IndexOf(s[i]) >= 0) i++;
+            double d;
+            if (double.TryParse(s.Substring(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return d;
+            return null;
+        }
+
+        private static List<object> ParseArray(string s, ref int i)
+        {
+            List<object> list = new List<object>();
+            i++;
+            SkipWs(s, ref i);
+            if (i < s.Length && s[i] == ']') { i++; return list; }
+            while (i < s.Length)
+            {
+                list.Add(ParseValue(s, ref i));
+                SkipWs(s, ref i);
+                if (i >= s.Length) break;
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == ']') { i++; break; }
+                i++;
+            }
+            return list;
+        }
+
+        private static Dictionary<string, object> ParseObject(string s, ref int i)
+        {
+            Dictionary<string, object> dict = new Dictionary<string, object>();
+            i++;
+            SkipWs(s, ref i);
+            if (i < s.Length && s[i] == '}') { i++; return dict; }
+            while (i < s.Length)
+            {
+                SkipWs(s, ref i);
+                if (i >= s.Length || s[i] != '"') break;
+                string key = ParseString(s, ref i);
+                SkipWs(s, ref i);
+                if (i < s.Length && s[i] == ':') i++;
+                dict[key] = ParseValue(s, ref i);
+                SkipWs(s, ref i);
+                if (i >= s.Length) break;
+                if (s[i] == ',') { i++; continue; }
+                if (s[i] == '}') { i++; break; }
+                i++;
+            }
+            return dict;
+        }
+
+        public static string Escape(string s)
+        {
+            if (s == null) return string.Empty;
+            StringBuilder sb = new StringBuilder(s.Length + 16);
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    default:
+                        if (c < 32) sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        public static string Serialize(object value)
+        {
+            if (value == null) return "null";
+            string s = value as string;
+            if (s != null) return "\"" + Escape(s) + "\"";
+            if (value is bool) return (bool)value ? "true" : "false";
+            if (value is double) return ((double)value).ToString("R", CultureInfo.InvariantCulture);
+            if (value is float || value is int || value is long) return Convert.ToString(value, CultureInfo.InvariantCulture);
+            Dictionary<string, object> dict = value as Dictionary<string, object>;
+            if (dict != null)
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append('{');
+                bool first = true;
+                foreach (KeyValuePair<string, object> kv in dict)
+                {
+                    if (!first) sb.Append(',');
+                    first = false;
+                    sb.Append('"').Append(Escape(kv.Key)).Append("\":").Append(Serialize(kv.Value));
+                }
+                sb.Append('}');
+                return sb.ToString();
+            }
+            List<object> list = value as List<object>;
+            if (list != null)
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append('[');
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(Serialize(list[i]));
+                }
+                sb.Append(']');
+                return sb.ToString();
+            }
+            return "\"" + Escape(value.ToString()) + "\"";
+        }
+
+        public static Dictionary<string, object> AsObject(object o) { return o as Dictionary<string, object>; }
+        public static List<object> AsArray(object o) { return o as List<object>; }
+
+        public static Dictionary<string, object> GetDict(Dictionary<string, object> o, string key)
+        {
+            object v;
+            if (o != null && o.TryGetValue(key, out v)) return v as Dictionary<string, object>;
+            return null;
+        }
+
+        public static List<object> GetList(Dictionary<string, object> o, string key)
+        {
+            object v;
+            if (o != null && o.TryGetValue(key, out v)) return v as List<object>;
+            return null;
+        }
+
+        public static string GetString(Dictionary<string, object> o, string key)
+        {
+            object v;
+            if (o != null && o.TryGetValue(key, out v) && v != null)
+            {
+                string s = v as string;
+                if (s != null) return s;
+                return Convert.ToString(v, CultureInfo.InvariantCulture);
+            }
+            return string.Empty;
+        }
+    }
+
+    // ---------- AI 配置（保存在本机 %APPDATA%\AppUninstaller\ai.cfg） ----------
+
+    internal sealed class AiPreset
+    {
+        public string Name;
+        public string Protocol;
+        public string BaseUrl;
+        public string Model;
+
+        public AiPreset(string name, string protocol, string baseUrl, string model)
+        {
+            Name = name; Protocol = protocol; BaseUrl = baseUrl; Model = model;
+        }
+    }
+
+    internal sealed class AiConfig
+    {
+        public string PresetName = "DeepSeek";
+        public string Protocol = "openai";
+        public string BaseUrl = "https://api.deepseek.com/v1";
+        public string Model = "deepseek-chat";
+        public string ApiKey = string.Empty;
+        public int MaxSteps = 12;
+        public int TimeoutSeconds = 90;
+
+        public static List<AiPreset> GetPresets()
+        {
+            List<AiPreset> list = new List<AiPreset>();
+            list.Add(new AiPreset("DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-chat"));
+            list.Add(new AiPreset("OpenAI", "openai", "https://api.openai.com/v1", "gpt-4o-mini"));
+            list.Add(new AiPreset("通义千问（阿里云百炼）", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"));
+            list.Add(new AiPreset("Kimi（月之暗面）", "openai", "https://api.moonshot.cn/v1", "moonshot-v1-8k"));
+            list.Add(new AiPreset("智谱 GLM", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"));
+            list.Add(new AiPreset("硅基流动 SiliconFlow", "openai", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"));
+            list.Add(new AiPreset("OpenRouter", "openai", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"));
+            list.Add(new AiPreset("Ollama 本地模型", "openai", "http://localhost:11434/v1", "qwen2.5:7b"));
+            list.Add(new AiPreset("Anthropic Claude", "anthropic", "https://api.anthropic.com", "claude-sonnet-4-5"));
+            list.Add(new AiPreset("自定义", "openai", string.Empty, string.Empty));
+            return list;
+        }
+
+        public static string ConfigDir()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AppUninstaller");
+        }
+
+        public static string ConfigPath()
+        {
+            return Path.Combine(ConfigDir(), "ai.cfg");
+        }
+
+        public static bool IsLocalUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return false;
+            return url.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0
+                || url.IndexOf("127.0.0.1", StringComparison.Ordinal) >= 0;
+        }
+
+        public bool IsConfigured
+        {
+            get { return BaseUrl.Trim().Length > 0 && Model.Trim().Length > 0 && (ApiKey.Trim().Length > 0 || IsLocalUrl(BaseUrl)); }
+        }
+
+        public static AiConfig Load()
+        {
+            AiConfig cfg = new AiConfig();
+            try
+            {
+                string path = ConfigPath();
+                if (!File.Exists(path)) return cfg;
+                foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim();
+                    string v = line.Substring(eq + 1).Trim();
+                    if (k == "preset") cfg.PresetName = v;
+                    else if (k == "protocol") cfg.Protocol = v;
+                    else if (k == "baseUrl") cfg.BaseUrl = v;
+                    else if (k == "model") cfg.Model = v;
+                    else if (k == "apiKey") cfg.ApiKey = v;
+                    else if (k == "maxSteps") { int n; if (int.TryParse(v, out n) && n > 0) cfg.MaxSteps = Math.Min(n, 30); }
+                    else if (k == "timeout") { int n; if (int.TryParse(v, out n) && n > 0) cfg.TimeoutSeconds = Math.Max(10, Math.Min(n, 300)); }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return cfg;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(ConfigDir());
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("preset=" + PresetName);
+                sb.AppendLine("protocol=" + Protocol);
+                sb.AppendLine("baseUrl=" + BaseUrl);
+                sb.AppendLine("model=" + Model);
+                sb.AppendLine("apiKey=" + ApiKey);
+                sb.AppendLine("maxSteps=" + MaxSteps);
+                sb.AppendLine("timeout=" + TimeoutSeconds);
+                File.WriteAllText(ConfigPath(), sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    // ---------- Agent 消息 / 工具调用 / AI 客户端 ----------
+
+    internal sealed class AgentToolCall
+    {
+        public string Id = string.Empty;
+        public string Name = string.Empty;
+        public string Arguments = "{}";
+    }
+
+    internal sealed class ChatReply
+    {
+        public string Text = string.Empty;
+        public List<AgentToolCall> Calls = new List<AgentToolCall>();
+        public string Error = string.Empty;
+    }
+
+    internal sealed class AgentMessage
+    {
+        public string Role = "user"; // user / assistant / tool
+        public string Text = string.Empty;
+        public List<AgentToolCall> Calls;
+        public string ToolCallId = string.Empty;
+        public string ToolName = string.Empty;
+    }
+
+    internal sealed class AgentToolSpec
+    {
+        public string Name = string.Empty;
+        public string Description = string.Empty;
+        public string SchemaJson = "{\"type\":\"object\",\"properties\":{}}";
+    }
+
+    internal static class AiClient
+    {
+        public static ChatReply Chat(AiConfig cfg, string systemPrompt, List<AgentMessage> history, List<AgentToolSpec> tools)
+        {
+            ChatReply reply = new ChatReply();
+            bool anthropic = string.Equals(cfg.Protocol, "anthropic", StringComparison.OrdinalIgnoreCase);
+            string url;
+            string body;
+            Dictionary<string, string> headers = new Dictionary<string, string>();
+            try
+            {
+                string b = (cfg.BaseUrl ?? string.Empty).Trim().TrimEnd('/');
+                if (anthropic)
+                {
+                    if (b.EndsWith("/v1/messages", StringComparison.OrdinalIgnoreCase)) url = b;
+                    else if (b.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) url = b + "/messages";
+                    else url = b + "/v1/messages";
+                    headers["x-api-key"] = (cfg.ApiKey ?? string.Empty).Trim();
+                    headers["anthropic-version"] = "2023-06-01";
+                    body = BuildAnthropicBody(cfg, systemPrompt, history, tools);
+                }
+                else
+                {
+                    if (b.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) url = b;
+                    else url = b + "/chat/completions";
+                    headers["Authorization"] = "Bearer " + (cfg.ApiKey ?? string.Empty).Trim();
+                    body = BuildOpenAiBody(cfg, systemPrompt, history, tools);
+                }
+            }
+            catch (Exception ex)
+            {
+                reply.Error = "构造请求失败：" + ex.Message;
+                return reply;
+            }
+            string error;
+            string response = HttpPost(url, headers, body, Math.Max(10, cfg.TimeoutSeconds) * 1000, out error);
+            if (error != null)
+            {
+                reply.Error = error;
+                return reply;
+            }
+            try
+            {
+                if (anthropic) ParseAnthropicResponse(response, reply);
+                else ParseOpenAiResponse(response, reply);
+            }
+            catch (Exception ex)
+            {
+                reply.Error = "解析响应失败：" + ex.Message;
+            }
+            return reply;
+        }
+
+        public static string Ping(AiConfig cfg)
+        {
+            List<AgentMessage> history = new List<AgentMessage>();
+            AgentMessage m = new AgentMessage();
+            m.Role = "user";
+            m.Text = "请只回复两个字母：OK";
+            history.Add(m);
+            ChatReply r = Chat(cfg, "你是 API 连接测试助手，只用极简文字回应。", history, null);
+            if (r.Error.Length > 0) return "✖ " + r.Error;
+            string t = r.Text.Trim();
+            if (t.Length > 120) t = t.Substring(0, 120) + "…";
+            return "✔ 连接成功，模型回复：" + t;
+        }
+
+        private static string BuildOpenAiBody(AiConfig cfg, string systemPrompt, List<AgentMessage> history, List<AgentToolSpec> tools)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"model\":\"").Append(MiniJson.Escape(cfg.Model)).Append("\",\"temperature\":0.2,\"stream\":false,\"messages\":[");
+            sb.Append("{\"role\":\"system\",\"content\":\"").Append(MiniJson.Escape(systemPrompt ?? string.Empty)).Append("\"}");
+            foreach (AgentMessage m in history)
+            {
+                sb.Append(',');
+                if (m.Role == "assistant")
+                {
+                    sb.Append("{\"role\":\"assistant\",\"content\":");
+                    if (string.IsNullOrEmpty(m.Text)) sb.Append("null");
+                    else sb.Append('"').Append(MiniJson.Escape(m.Text)).Append('"');
+                    if (m.Calls != null && m.Calls.Count > 0)
+                    {
+                        sb.Append(",\"tool_calls\":[");
+                        for (int i = 0; i < m.Calls.Count; i++)
+                        {
+                            AgentToolCall c = m.Calls[i];
+                            if (i > 0) sb.Append(',');
+                            sb.Append("{\"id\":\"").Append(MiniJson.Escape(c.Id)).Append("\",\"type\":\"function\",\"function\":{\"name\":\"")
+                              .Append(MiniJson.Escape(c.Name)).Append("\",\"arguments\":\"").Append(MiniJson.Escape(string.IsNullOrEmpty(c.Arguments) ? "{}" : c.Arguments)).Append("\"}}");
+                        }
+                        sb.Append(']');
+                    }
+                    sb.Append('}');
+                }
+                else if (m.Role == "tool")
+                {
+                    sb.Append("{\"role\":\"tool\",\"tool_call_id\":\"").Append(MiniJson.Escape(m.ToolCallId))
+                      .Append("\",\"content\":\"").Append(MiniJson.Escape(m.Text ?? string.Empty)).Append("\"}");
+                }
+                else
+                {
+                    sb.Append("{\"role\":\"user\",\"content\":\"").Append(MiniJson.Escape(m.Text ?? string.Empty)).Append("\"}");
+                }
+            }
+            sb.Append(']');
+            if (tools != null && tools.Count > 0)
+            {
+                sb.Append(",\"tools\":[");
+                for (int i = 0; i < tools.Count; i++)
+                {
+                    AgentToolSpec t = tools[i];
+                    if (i > 0) sb.Append(',');
+                    sb.Append("{\"type\":\"function\",\"function\":{\"name\":\"").Append(MiniJson.Escape(t.Name))
+                      .Append("\",\"description\":\"").Append(MiniJson.Escape(t.Description))
+                      .Append("\",\"parameters\":").Append(t.SchemaJson).Append("}}");
+                }
+                sb.Append("],\"tool_choice\":\"auto\"");
+            }
+            sb.Append('}');
+            return sb.ToString();
+        }
+
+        private static string BuildAnthropicBody(AiConfig cfg, string systemPrompt, List<AgentMessage> history, List<AgentToolSpec> tools)
+        {
+            List<string> msgs = new List<string>();
+            bool inToolGroup = false;
+            foreach (AgentMessage m in history)
+            {
+                if (m.Role == "tool")
+                {
+                    string block = "{\"type\":\"tool_result\",\"tool_use_id\":\"" + MiniJson.Escape(m.ToolCallId)
+                        + "\",\"content\":\"" + MiniJson.Escape(m.Text ?? string.Empty) + "\"}";
+                    if (inToolGroup && msgs.Count > 0)
+                    {
+                        string last = msgs[msgs.Count - 1];
+                        msgs[msgs.Count - 1] = last.Substring(0, last.Length - 2) + "," + block + "]}";
+                    }
+                    else
+                    {
+                        msgs.Add("{\"role\":\"user\",\"content\":[" + block + "]}");
+                        inToolGroup = true;
+                    }
+                    continue;
+                }
+                inToolGroup = false;
+                if (m.Role == "assistant")
+                {
+                    StringBuilder blocks = new StringBuilder();
+                    blocks.Append('[');
+                    bool firstBlock = true;
+                    if (!string.IsNullOrEmpty(m.Text))
+                    {
+                        blocks.Append("{\"type\":\"text\",\"text\":\"").Append(MiniJson.Escape(m.Text)).Append("\"}");
+                        firstBlock = false;
+                    }
+                    if (m.Calls != null)
+                    {
+                        foreach (AgentToolCall c in m.Calls)
+                        {
+                            if (!firstBlock) blocks.Append(',');
+                            firstBlock = false;
+                            object input = null;
+                            try { input = MiniJson.Parse(string.IsNullOrEmpty(c.Arguments) ? "{}" : c.Arguments); }
+                            catch (Exception) { }
+                            if (!(input is Dictionary<string, object>)) input = new Dictionary<string, object>();
+                            blocks.Append("{\"type\":\"tool_use\",\"id\":\"").Append(MiniJson.Escape(c.Id))
+                                  .Append("\",\"name\":\"").Append(MiniJson.Escape(c.Name))
+                                  .Append("\",\"input\":").Append(MiniJson.Serialize(input)).Append('}');
+                        }
+                    }
+                    if (firstBlock) blocks.Append("{\"type\":\"text\",\"text\":\"(空)\"}");
+                    blocks.Append(']');
+                    msgs.Add("{\"role\":\"assistant\",\"content\":" + blocks.ToString() + "}");
+                }
+                else
+                {
+                    msgs.Add("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" + MiniJson.Escape(m.Text ?? string.Empty) + "\"}]}");
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"model\":\"").Append(MiniJson.Escape(cfg.Model)).Append("\",\"max_tokens\":2048,\"system\":\"")
+              .Append(MiniJson.Escape(systemPrompt ?? string.Empty)).Append("\",\"messages\":[");
+            sb.Append(string.Join(",", msgs.ToArray()));
+            sb.Append(']');
+            if (tools != null && tools.Count > 0)
+            {
+                sb.Append(",\"tools\":[");
+                for (int i = 0; i < tools.Count; i++)
+                {
+                    AgentToolSpec t = tools[i];
+                    if (i > 0) sb.Append(',');
+                    sb.Append("{\"name\":\"").Append(MiniJson.Escape(t.Name)).Append("\",\"description\":\"").Append(MiniJson.Escape(t.Description))
+                      .Append("\",\"input_schema\":").Append(t.SchemaJson).Append('}');
+                }
+                sb.Append(']');
+            }
+            sb.Append('}');
+            return sb.ToString();
+        }
+
+        private static void ParseOpenAiResponse(string response, ChatReply reply)
+        {
+            Dictionary<string, object> root = MiniJson.AsObject(MiniJson.Parse(response));
+            if (root == null) { reply.Error = "响应不是有效 JSON"; return; }
+            object errObj;
+            if (root.TryGetValue("error", out errObj) && errObj != null)
+            {
+                Dictionary<string, object> err = MiniJson.AsObject(errObj);
+                reply.Error = err != null ? MiniJson.GetString(err, "message") : MiniJson.GetString(root, "error");
+                if (reply.Error.Length == 0) reply.Error = "API 返回错误";
+                return;
+            }
+            List<object> choices = MiniJson.GetList(root, "choices");
+            if (choices == null || choices.Count == 0) { reply.Error = "响应缺少 choices"; return; }
+            Dictionary<string, object> choice = MiniJson.AsObject(choices[0]);
+            Dictionary<string, object> message = MiniJson.GetDict(choice, "message");
+            if (message == null) { reply.Error = "响应缺少 message"; return; }
+            reply.Text = MiniJson.GetString(message, "content");
+            List<object> calls = MiniJson.GetList(message, "tool_calls");
+            if (calls != null)
+            {
+                foreach (object cObj in calls)
+                {
+                    Dictionary<string, object> c = MiniJson.AsObject(cObj);
+                    if (c == null) continue;
+                    Dictionary<string, object> fn = MiniJson.GetDict(c, "function");
+                    if (fn == null) continue;
+                    AgentToolCall call = new AgentToolCall();
+                    call.Id = MiniJson.GetString(c, "id");
+                    if (call.Id.Length == 0) call.Id = "call_" + (reply.Calls.Count + 1);
+                    call.Name = MiniJson.GetString(fn, "name");
+                    call.Arguments = MiniJson.GetString(fn, "arguments");
+                    if (call.Arguments.Length == 0) call.Arguments = "{}";
+                    reply.Calls.Add(call);
+                }
+            }
+        }
+
+        private static void ParseAnthropicResponse(string response, ChatReply reply)
+        {
+            Dictionary<string, object> root = MiniJson.AsObject(MiniJson.Parse(response));
+            if (root == null) { reply.Error = "响应不是有效 JSON"; return; }
+            object errObj;
+            if (root.TryGetValue("error", out errObj) && errObj != null)
+            {
+                string em = MiniJson.GetString(MiniJson.AsObject(errObj), "message");
+                reply.Error = em.Length > 0 ? em : MiniJson.GetString(root, "error");
+                if (reply.Error.Length == 0) reply.Error = "API 返回错误";
+                return;
+            }
+            List<object> content = MiniJson.GetList(root, "content");
+            if (content == null) { reply.Error = "响应缺少 content"; return; }
+            StringBuilder text = new StringBuilder();
+            foreach (object bObj in content)
+            {
+                Dictionary<string, object> block = MiniJson.AsObject(bObj);
+                string type = MiniJson.GetString(block, "type");
+                if (type == "text") text.Append(MiniJson.GetString(block, "text"));
+                else if (type == "tool_use")
+                {
+                    AgentToolCall call = new AgentToolCall();
+                    call.Id = MiniJson.GetString(block, "id");
+                    if (call.Id.Length == 0) call.Id = "call_" + (reply.Calls.Count + 1);
+                    call.Name = MiniJson.GetString(block, "name");
+                    object input;
+                    if (block != null && block.TryGetValue("input", out input)) call.Arguments = MiniJson.Serialize(input);
+                    reply.Calls.Add(call);
+                }
+            }
+            reply.Text = text.ToString();
+        }
+
+        private static string HttpPost(string url, Dictionary<string, string> headers, string body, int timeoutMs, out string error)
+        {
+            error = null;
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)(3072 | 768 | 192);
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "POST";
+                req.ContentType = "application/json; charset=utf-8";
+                req.Accept = "application/json";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.ServicePoint.Expect100Continue = false;
+                foreach (KeyValuePair<string, string> kv in headers)
+                {
+                    req.Headers[kv.Key] = kv.Value;
+                }
+                byte[] data = Encoding.UTF8.GetBytes(body);
+                req.ContentLength = data.Length;
+                using (Stream s = req.GetRequestStream())
+                {
+                    s.Write(data, 0, data.Length);
+                }
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string r = sr.ReadToEnd();
+                    error = null;
+                    return r;
+                }
+            }
+            catch (WebException wex)
+            {
+                string detail = string.Empty;
+                try
+                {
+                    if (wex.Response != null)
+                    {
+                        using (StreamReader sr = new StreamReader(wex.Response.GetResponseStream(), Encoding.UTF8))
+                        {
+                            detail = sr.ReadToEnd();
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                }
+                if (detail.Length > 0)
+                {
+                    string parsed = string.Empty;
+                    try
+                    {
+                        Dictionary<string, object> root = MiniJson.AsObject(MiniJson.Parse(detail));
+                        Dictionary<string, object> err = MiniJson.GetDict(root, "error");
+                        if (err != null) parsed = MiniJson.GetString(err, "message");
+                        if (parsed.Length == 0) parsed = MiniJson.GetString(root, "error");
+                        if (parsed.Length == 0) parsed = MiniJson.GetString(root, "message");
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    if (parsed.Length == 0) parsed = detail.Length > 300 ? detail.Substring(0, 300) : detail;
+                    error = parsed;
+                }
+                else
+                {
+                    error = wex.Message;
+                }
+                return null;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return null;
+            }
+        }
+    }
+
+    // ---------- Agent 工具集（本地执行；删除类工具必须经用户弹窗确认） ----------
+
+    internal delegate bool AgentConfirmHandler(string title, string body, string okText);
+
+    internal sealed class AgentContext
+    {
+        public MainForm Main;
+        public AgentConfirmHandler Confirm;
+    }
+
+    internal static class AgentTools
+    {
+        private static List<AgentToolSpec> _specs;
+
+        public static List<AgentToolSpec> GetSpecs()
+        {
+            if (_specs != null) return _specs;
+            List<AgentToolSpec> list = new List<AgentToolSpec>();
+            list.Add(Spec("list_installed_apps",
+                "列出本机已安装的应用（桌面程序与 Store 应用），可按关键词过滤，返回名称、类型、版本、发布者、安装目录。",
+                "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\",\"description\":\"可选，按名称/原名/发布者/包名过滤的关键词\"}},\"required\":[]}"));
+            list.Add(Spec("scan_leftovers",
+                "对指定桌面应用执行残留扫描（卸载登记项、SOFTWARE 同名键、App Paths、开机启动项、安装目录与同名目录、快捷方式），返回候选残留清单。",
+                "{\"type\":\"object\",\"properties\":{\"app_name\":{\"type\":\"string\",\"description\":\"应用名称（显示名或原名，支持部分匹配）\"}},\"required\":[\"app_name\"]}"));
+            list.Add(Spec("add_leftover_candidate",
+                "把 scan_leftovers 未列出的可疑残留加入该应用的「强制删除」候选清单（本地会先验证路径存在且安全）。",
+                "{\"type\":\"object\",\"properties\":{\"app_name\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"enum\":[\"folder\",\"file\",\"registry_key\",\"registry_value\"]},\"path\":{\"type\":\"string\",\"description\":\"文件夹/文件路径，或注册表路径（支持 HKLM\\\\SOFTWARE\\\\...、HKLM32\\\\SOFTWARE\\\\...、HKCU\\\\Software\\\\...）\"},\"value_name\":{\"type\":\"string\",\"description\":\"kind=registry_value 时的值名称\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"app_name\",\"kind\",\"path\"]}"));
+            list.Add(Spec("list_folder",
+                "列出指定文件夹的内容（子文件夹与文件，含大小与修改时间）。",
+                "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}"));
+            list.Add(Spec("search_files",
+                "在指定目录下按名称关键词递归搜索文件与文件夹（最多 4 层）。",
+                "{\"type\":\"object\",\"properties\":{\"root\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"},\"max_results\":{\"type\":\"integer\"}},\"required\":[\"root\",\"pattern\"]}"));
+            list.Add(Spec("get_path_info",
+                "查看文件或文件夹是否存在、大小、条目数量、创建/修改时间。",
+                "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}"));
+            list.Add(Spec("read_text_file",
+                "读取文本文件（.txt/.log/.ini/.cfg/.json/.xml 等）的前若干字节，用于确认文件内容。",
+                "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"max_bytes\":{\"type\":\"integer\"}},\"required\":[\"path\"]}"));
+            list.Add(Spec("registry_query",
+                "读取一个注册表项：列出子键名称与值（只读）。路径格式：HKLM\\\\SOFTWARE\\\\...、HKLM32\\\\SOFTWARE\\\\...（32 位视图）或 HKCU\\\\Software\\\\...。",
+                "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}"));
+            list.Add(Spec("find_registry",
+                "按关键词搜索注册表：卸载登记项（DisplayName）与 SOFTWARE 下同名一级子键。",
+                "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\"]}"));
+            list.Add(Spec("delete_path",
+                "删除一个文件或文件夹（不可恢复）。只有确认属于待清理软件残留时才调用；执行前会弹窗让用户确认。",
+                "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\",\"description\":\"删除理由（显示在确认弹窗里）\"}},\"required\":[\"path\",\"reason\"]}"));
+            list.Add(Spec("delete_registry_key",
+                "删除一个注册表项及其子键（不可恢复）。只允许 SOFTWARE 下的软件专属键或卸载登记项；执行前会弹窗让用户确认。",
+                "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"key\",\"reason\"]}"));
+            list.Add(Spec("delete_registry_value",
+                "删除注册表项下的一个值（如开机启动项）。执行前会弹窗让用户确认。",
+                "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value_name\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"key\",\"value_name\",\"reason\"]}"));
+            _specs = list;
+            return _specs;
+        }
+
+        private static AgentToolSpec Spec(string name, string description, string schema)
+        {
+            AgentToolSpec s = new AgentToolSpec();
+            s.Name = name;
+            s.Description = description;
+            s.SchemaJson = schema;
+            return s;
+        }
+
+        public static string Execute(string name, string argumentsJson, AgentContext ctx)
+        {
+            Dictionary<string, object> args = null;
+            try { args = MiniJson.AsObject(MiniJson.Parse(string.IsNullOrEmpty(argumentsJson) ? "{}" : argumentsJson)); }
+            catch (Exception) { }
+            if (args == null) args = new Dictionary<string, object>();
+            switch (name)
+            {
+                case "list_installed_apps": return DoListApps(args, ctx);
+                case "scan_leftovers": return DoScanLeftovers(args, ctx);
+                case "add_leftover_candidate": return DoAddCandidate(args, ctx);
+                case "list_folder": return DoListFolder(args);
+                case "search_files": return DoSearchFiles(args);
+                case "get_path_info": return DoPathInfo(args);
+                case "read_text_file": return DoReadText(args);
+                case "registry_query": return DoRegistryQuery(args);
+                case "find_registry": return DoFindRegistry(args);
+                case "delete_path": return DoDeletePath(args, ctx);
+                case "delete_registry_key": return DoDeleteRegKey(args, ctx);
+                case "delete_registry_value": return DoDeleteRegValue(args, ctx);
+                default: return "未知工具：" + name;
+            }
+        }
+
+        private static string Arg(Dictionary<string, object> args, string key)
+        {
+            object v;
+            if (args != null && args.TryGetValue(key, out v) && v != null)
+            {
+                return Convert.ToString(v, CultureInfo.InvariantCulture).Trim();
+            }
+            return string.Empty;
+        }
+
+        private static string ExpandPath(string raw)
+        {
+            try
+            {
+                return Path.GetFullPath(Environment.ExpandEnvironmentVariables((raw ?? string.Empty).Trim().Trim('"')));
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
+        }
+
+        private static string SizeText(long bytes)
+        {
+            if (bytes >= 1073741824L) return (bytes / 1073741824.0).ToString("0.##") + " GB";
+            if (bytes >= 1048576L) return (bytes / 1048576.0).ToString("0.##") + " MB";
+            if (bytes >= 1024L) return (bytes / 1024.0).ToString("0.#") + " KB";
+            return bytes + " B";
+        }
+
+        // ----- 只读工具 -----
+
+        private static string DoListApps(Dictionary<string, object> args, AgentContext ctx)
+        {
+            string kw = Arg(args, "keyword").ToLowerInvariant();
+            List<AppEntry> apps = ctx.Main.SnapshotApps();
+            StringBuilder sb = new StringBuilder();
+            int shown = 0;
+            int total = 0;
+            foreach (AppEntry app in apps)
+            {
+                if (kw.Length > 0)
+                {
+                    string hay = (app.Name + "\n" + app.OriginalName + "\n" + app.Publisher + "\n" + app.PackageName).ToLowerInvariant();
+                    if (hay.IndexOf(kw, StringComparison.Ordinal) < 0) continue;
+                }
+                total++;
+                if (shown >= 60) continue;
+                shown++;
+                sb.Append("[").Append(app.Kind).Append("] ").Append(app.Name);
+                if (app.OriginalName.Length > 0 && app.OriginalName != app.Name) sb.Append("（原名：").Append(app.OriginalName).Append("）");
+                if (app.Version.Length > 0) sb.Append(" | 版本 ").Append(app.Version);
+                if (app.Publisher.Length > 0) sb.Append(" | 发布者 ").Append(app.Publisher);
+                if (app.InstallDir.Length > 0) sb.Append(" | 目录 ").Append(app.InstallDir);
+                if (app.Kind != "桌面" && app.PackageName.Length > 0) sb.Append(" | 包名 ").Append(app.PackageName);
+                sb.AppendLine();
+            }
+            if (total == 0) return "未找到匹配的已安装应用。";
+            if (total > shown) sb.AppendLine("… 其余 " + (total - shown) + " 项未显示（可加关键词缩小范围）");
+            return "共 " + total + " 项，显示 " + shown + " 项：\n" + sb.ToString();
+        }
+
+        private static AppEntry FindApp(List<AppEntry> apps, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            string want = name.Trim();
+            foreach (AppEntry app in apps)
+            {
+                if (string.Equals(app.Name, want, StringComparison.OrdinalIgnoreCase) || string.Equals(app.OriginalName, want, StringComparison.OrdinalIgnoreCase)) return app;
+            }
+            string norm = MainForm.NormalizeName(want);
+            if (norm.Length == 0) return null;
+            AppEntry best = null;
+            int bestScore = int.MaxValue;
+            foreach (AppEntry app in apps)
+            {
+                string a = MainForm.NormalizeName(app.Name);
+                string b = MainForm.NormalizeName(app.OriginalName);
+                if (a.Length > 0 && (a.IndexOf(norm, StringComparison.Ordinal) >= 0 || norm.IndexOf(a, StringComparison.Ordinal) >= 0))
+                {
+                    if (a.Length < bestScore) { best = app; bestScore = a.Length; }
+                }
+                else if (b.Length > 0 && (b.IndexOf(norm, StringComparison.Ordinal) >= 0 || norm.IndexOf(b, StringComparison.Ordinal) >= 0))
+                {
+                    if (b.Length < bestScore) { best = app; bestScore = b.Length; }
+                }
+            }
+            return best;
+        }
+
+        private static string DoScanLeftovers(Dictionary<string, object> args, AgentContext ctx)
+        {
+            AppEntry app = FindApp(ctx.Main.SnapshotApps(), Arg(args, "app_name"));
+            if (app == null) return "未找到该应用。请先用 list_installed_apps 查看准确名称。";
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("应用：" + app.Name + (app.OriginalName.Length > 0 && app.OriginalName != app.Name ? "（原名：" + app.OriginalName + "）" : string.Empty) + "  [" + app.Kind + "]");
+            if (app.Publisher.Length > 0 || app.Version.Length > 0) sb.AppendLine("发布者：" + app.Publisher + "  版本：" + app.Version);
+            if (app.InstallDir.Length > 0) sb.AppendLine("推断安装目录：" + app.InstallDir);
+            if (app.RegSubKey.Length > 0) sb.AppendLine("卸载登记项：" + MainForm.HiveLabel(app.RegHive, app.RegView) + "\\" + app.RegSubKey);
+            if (app.Kind != "桌面")
+            {
+                sb.AppendLine("这是 " + app.Kind + " 类型应用（Store/系统/框架），由系统包管理器移除，没有传统文件残留扫描结果。");
+            }
+            else
+            {
+                List<LeftoverItem> items = MainForm.ScanLeftovers(app);
+                sb.AppendLine();
+                if (items == null || items.Count == 0)
+                {
+                    sb.AppendLine("启发式扫描未发现残留。");
+                }
+                else
+                {
+                    sb.AppendLine("启发式扫描候选残留（共 " + items.Count + " 项）：");
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        sb.AppendLine("[" + i + "] [" + items[i].Kind + "] " + items[i].Target);
+                    }
+                }
+            }
+            if (app.AiExtras != null && app.AiExtras.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("此前 AI 补充并已加入强制删除的残留（共 " + app.AiExtras.Count + " 项）：");
+                foreach (LeftoverItem item in app.AiExtras)
+                {
+                    sb.AppendLine("  [AI] [" + item.Kind + "] " + item.Target);
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static string DoAddCandidate(Dictionary<string, object> args, AgentContext ctx)
+        {
+            string appName = Arg(args, "app_name");
+            string kindRaw = Arg(args, "kind").ToLowerInvariant();
+            string pathRaw = Arg(args, "path");
+            string valueName = Arg(args, "value_name");
+            string reason = Arg(args, "reason");
+            AppEntry app = FindApp(ctx.Main.SnapshotApps(), appName);
+            if (app == null) return "未找到应用：" + appName + "。请先用 list_installed_apps 查看。";
+            if (app.Kind != "桌面") return "拒绝：只有桌面程序支持残留候选补充（" + app.Name + " 是 " + app.Kind + " 类型）。";
+            LeftoverItem item = null;
+            bool isFolder = kindRaw == "folder" || kindRaw == "文件夹";
+            bool isFile = kindRaw == "file" || kindRaw == "文件" || kindRaw == "shortcut" || kindRaw == "快捷方式";
+            bool isKey = kindRaw == "registry_key" || kindRaw == "regkey" || kindRaw == "注册表项";
+            bool isVal = kindRaw == "registry_value" || kindRaw == "regvalue" || kindRaw == "注册表值";
+            if (isFolder || isFile)
+            {
+                string full = ExpandPath(pathRaw);
+                if (full.Length == 0) return "拒绝：路径无效。";
+                if (isFolder)
+                {
+                    if (!Directory.Exists(full)) return "拒绝：文件夹不存在：" + full;
+                    if (!MainForm.IsSafeDirectory(full)) return "拒绝：该目录不在安全范围内（系统/用户/程序根目录、通用名或过短路径）。";
+                    item = new LeftoverItem();
+                    item.Kind = "文件夹";
+                    item.FilePath = full;
+                    item.Target = full;
+                }
+                else
+                {
+                    if (!File.Exists(full)) return "拒绝：文件不存在：" + full;
+                    string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
+                    if (win.Length > 0 && full.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)) return "拒绝：不能操作 Windows 系统目录下的文件。";
+                    string parent = Path.GetDirectoryName(full);
+                    string root = Path.GetPathRoot(full);
+                    if (string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(root) || string.Equals(parent.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return "拒绝：文件位于磁盘根目录。";
+                    string ext = (Path.GetExtension(full) ?? string.Empty).ToLowerInvariant();
+                    if (ext == ".sys" || ext == ".drv" || ext == ".mui" || ext == ".dll" || ext == ".exe") return "拒绝：驱动/程序文件（" + ext + "）不允许单独加入，请用启发式扫描到的目录整体清理。";
+                    item = new LeftoverItem();
+                    item.Kind = "文件";
+                    item.FilePath = full;
+                    item.Target = full;
+                }
+            }
+            else if (isKey || isVal)
+            {
+                RegistryHive hive;
+                RegistryView view;
+                string subKey;
+                string error;
+                if (!TryResolveRegistryPath(pathRaw, true, out hive, out view, out subKey, out error)) return "拒绝：" + error;
+                if (isKey && IsContainerKey(subKey)) return "拒绝：不能操作共享容器键 " + subKey;
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                {
+                    if (isKey)
+                    {
+                        using (RegistryKey k = baseKey.OpenSubKey(subKey))
+                        {
+                            if (k == null) return "拒绝：注册表项不存在：" + pathRaw;
+                        }
+                        item = new LeftoverItem();
+                        item.Kind = "注册表项";
+                        item.Hive = hive;
+                        item.View = view;
+                        item.KeyPath = subKey;
+                        item.ValueName = null;
+                        item.Target = MainForm.HiveLabel(hive, view) + "\\" + subKey;
+                    }
+                    else
+                    {
+                        if (valueName.Length == 0) return "拒绝：缺少 value_name。";
+                        using (RegistryKey k = baseKey.OpenSubKey(subKey))
+                        {
+                            if (k == null) return "拒绝：注册表项不存在：" + pathRaw;
+                            bool found = false;
+                            foreach (string vn in k.GetValueNames())
+                            {
+                                if (string.Equals(vn, valueName, StringComparison.OrdinalIgnoreCase)) { found = true; break; }
+                            }
+                            if (!found) return "拒绝：注册表值不存在：" + valueName;
+                        }
+                        item = new LeftoverItem();
+                        item.Kind = "注册表值";
+                        item.Hive = hive;
+                        item.View = view;
+                        item.KeyPath = subKey;
+                        item.ValueName = valueName;
+                        item.Target = MainForm.HiveLabel(hive, view) + "\\" + subKey + " → " + valueName;
+                    }
+                }
+            }
+            else
+            {
+                return "拒绝：不支持的 kind（可用 folder / file / registry_key / registry_value）。";
+            }
+            if (app.AiExtras == null) app.AiExtras = new List<LeftoverItem>();
+            string key = item.Kind + "|" + item.Target;
+            foreach (LeftoverItem ex in app.AiExtras)
+            {
+                if (string.Equals(ex.Kind + "|" + ex.Target, key, StringComparison.OrdinalIgnoreCase)) return "该候选已存在，无需重复添加：" + item.Target;
+            }
+            app.AiExtras.Add(item);
+            return "已加入候选残留（" + app.Name + " 当前 AI 补充 " + app.AiExtras.Count + " 项）：[" + item.Kind + "] " + item.Target
+                + (reason.Length > 0 ? "（理由：" + reason + "）" : string.Empty)
+                + "。用户勾选该应用并点「强制删除」时会一并展示确认并清理。";
+        }
+
+        private static string DoListFolder(Dictionary<string, object> args)
+        {
+            string full = ExpandPath(Arg(args, "path"));
+            if (full.Length == 0) return "路径无效。";
+            if (!Directory.Exists(full)) return "文件夹不存在：" + full;
+            try
+            {
+                DirectoryInfo di = new DirectoryInfo(full);
+                DirectoryInfo[] dirs = di.GetDirectories();
+                FileInfo[] files = di.GetFiles();
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("目录：" + full);
+                sb.AppendLine("共 " + dirs.Length + " 个文件夹、" + files.Length + " 个文件（最多显示 100 项）：");
+                int shown = 0;
+                foreach (DirectoryInfo d in dirs)
+                {
+                    if (shown >= 100) break;
+                    sb.AppendLine("[目录] " + d.Name + "   " + d.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
+                    shown++;
+                }
+                foreach (FileInfo f in files)
+                {
+                    if (shown >= 100) break;
+                    sb.AppendLine("[文件] " + f.Name + "   " + SizeText(f.Length) + "   " + f.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
+                    shown++;
+                }
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                return "读取失败：" + ex.Message;
+            }
+        }
+
+        private static string DoSearchFiles(Dictionary<string, object> args)
+        {
+            string root = ExpandPath(Arg(args, "root"));
+            string pattern = Arg(args, "pattern");
+            int max;
+            if (!int.TryParse(Arg(args, "max_results"), out max) || max <= 0) max = 20;
+            if (max > 50) max = 50;
+            if (root.Length == 0) return "root 无效。";
+            if (!Directory.Exists(root)) return "目录不存在：" + root;
+            if (pattern.Length == 0 || pattern == "*") return "请提供要搜索的名称关键词（pattern）。";
+            string needle = pattern.Trim('*', ' ');
+            List<string> hits = new List<string>();
+            Queue<string> queue = new Queue<string>();
+            Dictionary<string, int> depthOf = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            queue.Enqueue(root);
+            depthOf[root] = 0;
+            bool truncated = false;
+            while (queue.Count > 0 && hits.Count < max)
+            {
+                string cur = queue.Dequeue();
+                int d = depthOf[cur];
+                if (d >= 4) continue;
+                string[] subDirs;
+                string[] files;
+                try
+                {
+                    subDirs = Directory.GetDirectories(cur);
+                    files = Directory.GetFiles(cur);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+                foreach (string f in files)
+                {
+                    if (Path.GetFileName(f).IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (hits.Count < max) hits.Add(f);
+                        else { truncated = true; break; }
+                    }
+                }
+                foreach (string sd in subDirs)
+                {
+                    if (Path.GetFileName(sd).IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (hits.Count < max) hits.Add(sd + "\\");
+                        else { truncated = true; break; }
+                    }
+                    queue.Enqueue(sd);
+                    depthOf[sd] = d + 1;
+                }
+                if (truncated) break;
+            }
+            if (hits.Count == 0) return "在 " + root + " 下（4 层内）未找到名称包含“" + needle + "”的文件或文件夹。";
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("在 " + root + " 下找到 " + hits.Count + " 项（最多 " + max + " 项）：");
+            foreach (string h in hits) sb.AppendLine(h);
+            return sb.ToString();
+        }
+
+        private static string DoPathInfo(Dictionary<string, object> args)
+        {
+            string full = ExpandPath(Arg(args, "path"));
+            if (full.Length == 0) return "路径无效。";
+            bool isDir = Directory.Exists(full);
+            bool isFile = File.Exists(full);
+            if (!isDir && !isFile) return "路径不存在：" + full;
+            try
+            {
+                if (isFile)
+                {
+                    FileInfo fi = new FileInfo(full);
+                    return "文件：" + full + "\n大小：" + SizeText(fi.Length) + "（" + fi.Length + " 字节）"
+                        + "\n创建：" + fi.CreationTime.ToString("yyyy-MM-dd HH:mm:ss")
+                        + "\n修改：" + fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
+                }
+                DirectoryInfo di = new DirectoryInfo(full);
+                long totalBytes = 0;
+                int fileCount = 0;
+                int dirCount = 0;
+                Stack<string> stack = new Stack<string>();
+                stack.Push(full);
+                int guard = 0;
+                while (stack.Count > 0 && guard < 20000)
+                {
+                    string cur = stack.Pop();
+                    try
+                    {
+                        foreach (string f in Directory.GetFiles(cur))
+                        {
+                            guard++;
+                            fileCount++;
+                            try { totalBytes += new FileInfo(f).Length; } catch (Exception) { }
+                            if (guard >= 20000) break;
+                        }
+                        foreach (string sd in Directory.GetDirectories(cur))
+                        {
+                            guard++;
+                            dirCount++;
+                            stack.Push(sd);
+                            if (guard >= 20000) break;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+
+                return "文件夹：" + full + "\n文件数：" + fileCount + "（含子目录，最多统计 20000 项）\n子目录数：" + dirCount
+                    + "\n总大小：" + SizeText(totalBytes)
+                    + "\n创建：" + di.CreationTime.ToString("yyyy-MM-dd HH:mm:ss")
+                    + "\n修改：" + di.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+            catch (Exception ex)
+            {
+                return "读取失败：" + ex.Message;
+            }
+        }
+
+        private static string DoReadText(Dictionary<string, object> args)
+        {
+            string full = ExpandPath(Arg(args, "path"));
+            if (full.Length == 0) return "路径无效。";
+            if (!File.Exists(full)) return "文件不存在：" + full;
+            string ext = (Path.GetExtension(full) ?? string.Empty).ToLowerInvariant();
+            string[] allowed = new string[] { ".txt", ".log", ".ini", ".cfg", ".conf", ".json", ".xml", ".md", ".yml", ".yaml", ".bat", ".cmd", ".ps1", ".reg", ".csv", ".toml", ".properties" };
+            bool ok = false;
+            foreach (string a in allowed) { if (a == ext) { ok = true; break; } }
+            if (!ok) return "拒绝：只读取文本类文件（" + string.Join(" ", allowed) + "），当前扩展名：" + (ext.Length > 0 ? ext : "无");
+            int maxBytes;
+            if (!int.TryParse(Arg(args, "max_bytes"), out maxBytes) || maxBytes <= 0) maxBytes = 8192;
+            if (maxBytes > 32768) maxBytes = 32768;
+            try
+            {
+                using (FileStream fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    byte[] buf = new byte[Math.Min(maxBytes, (int)Math.Min(fs.Length, int.MaxValue))];
+                    int read = fs.Read(buf, 0, buf.Length);
+                    string text = Encoding.UTF8.GetString(buf, 0, read);
+                    if (text.Length > 6000) text = text.Substring(0, 6000) + "\n…（已截断）";
+                    return "文件：" + full + "\n----- 内容 -----\n" + text;
+                }
+            }
+            catch (Exception ex)
+            {
+                return "读取失败：" + ex.Message;
+            }
+        }
+
+        private static string DoRegistryQuery(Dictionary<string, object> args)
+        {
+            string raw = Arg(args, "key");
+            RegistryHive hive;
+            RegistryView view;
+            string subKey;
+            string error;
+            if (!TryResolveRegistryPath(raw, false, out hive, out view, out subKey, out error)) return error;
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey k = baseKey.OpenSubKey(subKey))
+                {
+                    if (k == null) return "注册表项不存在：" + raw;
+                    string[] subs = k.GetSubKeyNames();
+                    string[] vals = k.GetValueNames();
+                    StringBuilder sb = new StringBuilder();
+                    sb.AppendLine("注册表项：" + MainForm.HiveLabel(hive, view) + "\\" + subKey);
+                    sb.AppendLine("子键 " + subs.Length + " 个" + (subs.Length > 60 ? "（显示前 60 个）" : string.Empty) + "：");
+                    for (int i = 0; i < subs.Length && i < 60; i++) sb.AppendLine("  [子键] " + subs[i]);
+                    sb.AppendLine("值 " + vals.Length + " 个" + (vals.Length > 60 ? "（显示前 60 个）" : string.Empty) + "：");
+                    for (int i = 0; i < vals.Length && i < 60; i++)
+                    {
+                        object v = k.GetValue(vals[i]);
+                        string text;
+                        string[] multi = v as string[];
+                        byte[] bin = v as byte[];
+                        if (multi != null) text = string.Join("; ", multi);
+                        else if (bin != null) text = "二进制(" + bin.Length + " 字节)";
+                        else text = v == null ? "(空)" : Convert.ToString(v, CultureInfo.InvariantCulture);
+                        if (text.Length > 160) text = text.Substring(0, 160) + "…";
+                        sb.AppendLine("  " + (vals[i].Length == 0 ? "(默认)" : vals[i]) + " = " + text);
+                    }
+                    return sb.ToString();
+                }
+            }
+            catch (Exception ex)
+            {
+                return "读取失败：" + ex.Message;
+            }
+        }
+
+        private static string DoFindRegistry(Dictionary<string, object> args)
+        {
+            string kw = Arg(args, "keyword");
+            if (kw.Length == 0) return "缺少 keyword。";
+            StringBuilder sb = new StringBuilder();
+            int hits = 0;
+            RegistryHive[] hives = new RegistryHive[] { RegistryHive.LocalMachine, RegistryHive.LocalMachine, RegistryHive.CurrentUser };
+            RegistryView[] views = new RegistryView[] { RegistryView.Registry64, RegistryView.Registry32, RegistryView.Default };
+            string[] labels = new string[] { "HKLM", "HKLM32", "HKCU" };
+            for (int h = 0; h < hives.Length && hits < 40; h++)
+            {
+                try
+                {
+                    using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hives[h], views[h]))
+                    {
+                        using (RegistryKey root = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"))
+                        {
+                            if (root != null)
+                            {
+                                foreach (string sub in root.GetSubKeyNames())
+                                {
+                                    if (hits >= 40) break;
+                                    using (RegistryKey k = root.OpenSubKey(sub))
+                                    {
+                                        if (k == null) continue;
+                                        string dn = MainForm.GetStringValue(k, "DisplayName");
+                                        if (dn.Length > 0 && dn.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            sb.AppendLine("卸载登记项 [" + labels[h] + "\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + sub + "] → " + dn);
+                                            hits++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        using (RegistryKey sw = baseKey.OpenSubKey("SOFTWARE"))
+                        {
+                            if (sw != null)
+                            {
+                                foreach (string sub in sw.GetSubKeyNames())
+                                {
+                                    if (hits >= 40) break;
+                                    if (sub.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        sb.AppendLine("软件键 [" + labels[h] + "\\SOFTWARE\\" + sub + "]");
+                                        hits++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+            if (hits == 0) return "未找到与“" + kw + "”相关的注册表项（已搜索卸载登记项与 SOFTWARE 一级子键）。";
+            return "匹配 " + hits + " 项：\n" + sb.ToString();
+        }
+
+        // ----- 注册表路径解析与安全校验 -----
+
+        private static bool TryResolveRegistryPath(string rawPath, bool forWrite, out RegistryHive hive, out RegistryView view, out string subKey, out string error)
+        {
+            hive = RegistryHive.LocalMachine;
+            view = RegistryView.Registry64;
+            subKey = string.Empty;
+            error = null;
+            string p = (rawPath ?? string.Empty).Trim().Trim('"').Replace('/', '\\');
+            if (p.Length == 0) { error = "注册表路径为空"; return false; }
+            string upper = p.ToUpperInvariant();
+            if (upper.StartsWith("HKLM32\\") || upper.StartsWith("HKEY_LOCAL_MACHINE32\\"))
+            {
+                hive = RegistryHive.LocalMachine;
+                view = RegistryView.Registry32;
+                p = p.Substring(p.IndexOf('\\') + 1);
+            }
+            else if (upper.StartsWith("HKLM\\") || upper.StartsWith("HKEY_LOCAL_MACHINE\\"))
+            {
+                hive = RegistryHive.LocalMachine;
+                view = RegistryView.Registry64;
+                p = p.Substring(p.IndexOf('\\') + 1);
+            }
+            else if (upper.StartsWith("HKCU\\") || upper.StartsWith("HKEY_CURRENT_USER\\"))
+            {
+                hive = RegistryHive.CurrentUser;
+                view = RegistryView.Default;
+                p = p.Substring(p.IndexOf('\\') + 1);
+            }
+            else
+            {
+                error = "仅支持 HKLM\\、HKLM32\\、HKCU\\ 开头的注册表路径";
+                return false;
+            }
+            p = p.Trim('\\');
+            subKey = p;
+            if (forWrite)
+            {
+                string up = p.ToUpperInvariant();
+                if (!up.StartsWith("SOFTWARE\\"))
+                {
+                    error = "只允许操作 SOFTWARE 下的软件专属键";
+                    return false;
+                }
+                bool uninstall = up.StartsWith("SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\UNINSTALL\\");
+                bool runKey = up == "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\RUN" || up == "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\RUNONCE"
+                    || up.StartsWith("SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\RUN\\")
+                    || up.StartsWith("SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\RUNONCE\\");
+                if (!uninstall && !runKey)
+                {
+                    string[] protectedPrefixes = new string[]
+                    {
+                        "SOFTWARE\\MICROSOFT", "SOFTWARE\\CLASSES", "SOFTWARE\\POLICIES",
+                        "SOFTWARE\\WINDOWS", "SOFTWARE\\WOW6432NODE", "SOFTWARE\\CLIENTS", "SOFTWARE\\REGISTEREDAPPLICATIONS"
+                    };
+                    foreach (string pp in protectedPrefixes)
+                    {
+                        if (up == pp || up.StartsWith(pp + "\\"))
+                        {
+                            error = "拒绝操作系统/共享注册表区域：" + pp;
+                            return false;
+                        }
+                    }
+                    int depth = 0;
+                    foreach (char c in up) { if (c == '\\') depth++; }
+                    if (depth < 2)
+                    {
+                        error = "注册表路径过浅（至少需到 厂商\\产品 层级）";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static bool IsContainerKey(string subKey)
+        {
+            string up = (subKey ?? string.Empty).Trim('\\').ToUpperInvariant();
+            return up == "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\RUN"
+                || up == "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\RUNONCE"
+                || up == "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\UNINSTALL";
+        }
+
+        // ----- 高危工具：删除前必须经过弹窗确认 -----
+
+        private static string DoDeletePath(Dictionary<string, object> args, AgentContext ctx)
+        {
+            string full = ExpandPath(Arg(args, "path"));
+            string reason = Arg(args, "reason");
+            if (full.Length == 0) return "拒绝：路径无效。";
+            bool isDir = Directory.Exists(full);
+            bool isFile = File.Exists(full);
+            if (!isDir && !isFile) return "路径不存在：" + full;
+            if (isDir)
+            {
+                if (!MainForm.IsSafeDirectory(full)) return "拒绝：该目录不在安全删除范围内（系统 / 用户 / 程序根目录、通用名目录或过短路径）。";
+            }
+            else
+            {
+                string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
+                if (win.Length > 0 && full.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)) return "拒绝：不能删除 Windows 系统目录下的文件。";
+                string parent = Path.GetDirectoryName(full);
+                string root = Path.GetPathRoot(full);
+                if (string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(root) || string.Equals(parent.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return "拒绝：文件位于磁盘根目录。";
+                string ext = (Path.GetExtension(full) ?? string.Empty).ToLowerInvariant();
+                if (ext == ".sys" || ext == ".drv") return "拒绝：驱动文件禁止删除。";
+            }
+            if (ctx.Confirm == null) return "未提供确认界面，已取消。";
+            StringBuilder body = new StringBuilder();
+            body.AppendLine("AI Agent 请求删除" + (isDir ? "文件夹（含全部内容）" : "文件") + "：");
+            body.AppendLine();
+            body.AppendLine("  " + full);
+            body.AppendLine();
+            body.AppendLine("理由：" + (reason.Length > 0 ? reason : "（未提供）"));
+            body.AppendLine();
+            body.AppendLine("删除后不会进入回收站，无法恢复。");
+            if (!ctx.Confirm("AI Agent · 删除确认", body.ToString(), "允许删除"))
+            {
+                return "用户拒绝删除：" + full;
+            }
+            try
+            {
+                if (isDir) Directory.Delete(full, true);
+                else
+                {
+                    File.SetAttributes(full, FileAttributes.Normal);
+                    File.Delete(full);
+                }
+                return "已删除：" + full;
+            }
+            catch (Exception ex)
+            {
+                return "删除失败：" + ex.Message;
+            }
+        }
+
+        private static string DoDeleteRegKey(Dictionary<string, object> args, AgentContext ctx)
+        {
+            string keyRaw = Arg(args, "key");
+            string reason = Arg(args, "reason");
+            RegistryHive hive;
+            RegistryView view;
+            string subKey;
+            string error;
+            if (!TryResolveRegistryPath(keyRaw, true, out hive, out view, out subKey, out error)) return "拒绝：" + error;
+            if (IsContainerKey(subKey)) return "拒绝：不能删除共享容器键 " + subKey;
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey k = baseKey.OpenSubKey(subKey))
+                {
+                    if (k == null) return "注册表项不存在：" + keyRaw;
+                }
+            }
+            catch (Exception ex)
+            {
+                return "读取注册表失败：" + ex.Message;
+            }
+            if (ctx.Confirm == null) return "未提供确认界面，已取消。";
+            string display = MainForm.HiveLabel(hive, view) + "\\" + subKey;
+            StringBuilder body = new StringBuilder();
+            body.AppendLine("AI Agent 请求删除注册表项（含全部子键）：");
+            body.AppendLine();
+            body.AppendLine("  " + display);
+            body.AppendLine();
+            body.AppendLine("理由：" + (reason.Length > 0 ? reason : "（未提供）"));
+            body.AppendLine();
+            body.AppendLine("删除后无法恢复。");
+            if (!ctx.Confirm("AI Agent · 删除注册表确认", body.ToString(), "允许删除"))
+            {
+                return "用户拒绝删除注册表项：" + display;
+            }
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                {
+                    int idx = subKey.LastIndexOf('\\');
+                    if (idx <= 0) return "注册表路径无效";
+                    string parentPath = subKey.Substring(0, idx);
+                    string leaf = subKey.Substring(idx + 1);
+                    using (RegistryKey parent = baseKey.OpenSubKey(parentPath, true))
+                    {
+                        if (parent == null) return "注册表父项不存在：" + display;
+                        parent.DeleteSubKeyTree(leaf, false);
+                    }
+                }
+                return "已删除注册表项：" + display;
+            }
+            catch (Exception ex)
+            {
+                return "删除失败：" + ex.Message;
+            }
+        }
+
+        private static string DoDeleteRegValue(Dictionary<string, object> args, AgentContext ctx)
+        {
+            string keyRaw = Arg(args, "key");
+            string valueName = Arg(args, "value_name");
+            string reason = Arg(args, "reason");
+            if (valueName.Length == 0) return "拒绝：缺少 value_name。";
+            RegistryHive hive;
+            RegistryView view;
+            string subKey;
+            string error;
+            if (!TryResolveRegistryPath(keyRaw, true, out hive, out view, out subKey, out error)) return "拒绝：" + error;
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey k = baseKey.OpenSubKey(subKey))
+                {
+                    if (k == null) return "注册表项不存在：" + keyRaw;
+                    bool found = false;
+                    foreach (string vn in k.GetValueNames())
+                    {
+                        if (string.Equals(vn, valueName, StringComparison.OrdinalIgnoreCase)) { found = true; break; }
+                    }
+                    if (!found) return "注册表值不存在：" + valueName;
+                }
+            }
+            catch (Exception ex)
+            {
+                return "读取注册表失败：" + ex.Message;
+            }
+            if (ctx.Confirm == null) return "未提供确认界面，已取消。";
+            string display = MainForm.HiveLabel(hive, view) + "\\" + subKey + " → " + valueName;
+            StringBuilder body = new StringBuilder();
+            body.AppendLine("AI Agent 请求删除注册表值：");
+            body.AppendLine();
+            body.AppendLine("  " + display);
+            body.AppendLine();
+            body.AppendLine("理由：" + (reason.Length > 0 ? reason : "（未提供）"));
+            body.AppendLine();
+            body.AppendLine("删除后无法恢复。");
+            if (!ctx.Confirm("AI Agent · 删除注册表确认", body.ToString(), "允许删除"))
+            {
+                return "用户拒绝删除注册表值：" + display;
+            }
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey k = baseKey.OpenSubKey(subKey, true))
+                {
+                    if (k == null) return "注册表项不存在：" + keyRaw;
+                    k.DeleteValue(valueName, false);
+                }
+                return "已删除注册表值：" + display;
+            }
+            catch (Exception ex)
+            {
+                return "删除失败：" + ex.Message;
+            }
+        }
+    }
+
+    // ---------- Agent 运行器（思考 → 调用工具 → 观察 → 再思考） ----------
+
+    internal sealed class AgentRunner
+    {
+        private readonly AiConfig _cfg;
+        private readonly AgentContext _ctx;
+        private readonly AppEntry _focusApp;
+        public readonly List<AgentMessage> History = new List<AgentMessage>();
+        public Action<string, Color> Log;
+        public volatile bool Cancelled;
+
+        public AgentRunner(AiConfig cfg, MainForm main, AppEntry focusApp, AgentConfirmHandler confirm)
+        {
+            _cfg = cfg;
+            _focusApp = focusApp;
+            _ctx = new AgentContext();
+            _ctx.Main = main;
+            _ctx.Confirm = confirm;
+        }
+
+        private void Say(string text, Color color)
+        {
+            Action<string, Color> log = Log;
+            if (log != null) log(text, color);
+        }
+
+        private static string Clip(string s, int max)
+        {
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            s = s.Replace("\r\n", "\n").Replace("\r", "\n").Trim();
+            if (s.Length <= max) return s;
+            return s.Substring(0, max) + "…";
+        }
+
+        private string BuildSystemPrompt()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("你是 AppUninstaller（一款 Windows 应用卸载工具）内置的 AI Agent 清理助手，运行在用户的 Windows 电脑上。");
+            sb.AppendLine("你可以调用本地工具读取已安装应用、扫描残留、浏览文件与注册表，并在用户确认后删除残留文件 / 注册表项。");
+            sb.AppendLine();
+            sb.AppendLine("工作原则：");
+            sb.AppendLine("1. 先用工具调查再下结论：list_installed_apps 找应用 → scan_leftovers 看启发式扫描结果 → 对可疑路径用 list_folder / get_path_info / read_text_file / registry_query 确认。");
+            sb.AppendLine("2. 只处理「待清理软件」自己的残留；绝不动 Windows 系统目录、驱动(.sys/.drv)、Program Files 根目录、用户目录根、公共运行库 / 框架（Microsoft Visual C++、.NET、WebView2 等）以及其他软件的文件。");
+            sb.AppendLine("3. 删除工具（delete_path / delete_registry_key / delete_registry_value）每次都会弹出确认框并显示你的 reason；reason 要用一句中文说清「这是什么、为什么属于残留」。用户拒绝后不要重试同一目标，改向用户说明并询问。");
+            sb.AppendLine("4. 如果发现 scan_leftovers 没列出的可疑残留，先用 add_leftover_candidate 加入该应用的强制删除候选（不会立即删除），再向用户汇报。");
+            sb.AppendLine("5. 修改注册表只允许 SOFTWARE 下的软件专属键、卸载登记项（...\\CurrentVersion\\Uninstall\\<项>）或开机启动项（...\\CurrentVersion\\Run 下的值）。");
+            sb.AppendLine("6. 回复用简洁中文，用短列表列出：发现了什么、做了什么、结果、建议下一步。不要编造工具没返回的信息。");
+            sb.AppendLine("7. 一次可以调用多个工具；不需要工具时直接回答。");
+            if (_focusApp != null)
+            {
+                sb.AppendLine();
+                sb.AppendLine("当前用户在列表中选中的应用是：" + _focusApp.Name
+                    + (_focusApp.OriginalName.Length > 0 && _focusApp.OriginalName != _focusApp.Name ? "（原名：" + _focusApp.OriginalName + "）" : string.Empty)
+                    + "，类型：" + _focusApp.Kind
+                    + (_focusApp.Publisher.Length > 0 ? "，发布者：" + _focusApp.Publisher : string.Empty)
+                    + (_focusApp.InstallDir.Length > 0 ? "，安装目录：" + _focusApp.InstallDir : string.Empty)
+                    + "。若用户说「这个应用」「它」等，通常指它。");
+            }
+            return sb.ToString();
+        }
+
+        public void RunTurn(string userInput)
+        {
+            if (History.Count > 80)
+            {
+                History.RemoveRange(0, 10);
+            }
+            AgentMessage um = new AgentMessage();
+            um.Role = "user";
+            um.Text = userInput;
+            History.Add(um);
+
+            int maxSteps = _cfg.MaxSteps > 0 ? _cfg.MaxSteps : 12;
+            List<AgentToolSpec> specs = AgentTools.GetSpecs();
+            for (int step = 1; step <= maxSteps; step++)
+            {
+                Say("\n… 思考中（第 " + step + "/" + maxSteps + " 步）\n", Theme.TextFaint);
+                ChatReply reply = AiClient.Chat(_cfg, BuildSystemPrompt(), History, specs);
+                if (reply.Error.Length > 0)
+                {
+                    Say("✖ 调用失败：" + reply.Error + "\n", Theme.DangerHover);
+                    return;
+                }
+                AgentMessage am = new AgentMessage();
+                am.Role = "assistant";
+                am.Text = reply.Text ?? string.Empty;
+                am.Calls = reply.Calls != null && reply.Calls.Count > 0 ? reply.Calls : null;
+                History.Add(am);
+                if (am.Text.Trim().Length > 0) Say("\n● 助手 > " + am.Text.Trim() + "\n", Theme.Text);
+                if (am.Calls == null || am.Calls.Count == 0) return;
+
+                bool stopped = false;
+                for (int ci = 0; ci < am.Calls.Count; ci++)
+                {
+                    AgentToolCall call = am.Calls[ci];
+                    if (stopped || Cancelled)
+                    {
+                        stopped = true;
+                        AddToolResult(call, "（用户取消，未执行）");
+                        continue;
+                    }
+                    Say("  ⚙ 工具 " + call.Name + " " + Clip(call.Arguments, 200) + "\n", Theme.Cyan);
+                    string result;
+                    try { result = AgentTools.Execute(call.Name, call.Arguments, _ctx); }
+                    catch (Exception ex) { result = "工具执行异常：" + ex.Message; }
+                    AddToolResult(call, result ?? string.Empty);
+                    Say("    ↳ " + Clip(result, 400).Replace("\n", "\n      ") + "\n", Theme.TextMuted);
+                }
+                if (stopped)
+                {
+                    Say("\n[已停止]\n", Theme.Warning);
+                    return;
+                }
+            }
+            Say("\n⚠ 已达到最大步数（" + maxSteps + "），本轮自动结束；可在设置里调整最大步数，或回复「继续」。\n", Theme.Warning);
+        }
+
+        private void AddToolResult(AgentToolCall call, string text)
+        {
+            AgentMessage tm = new AgentMessage();
+            tm.Role = "tool";
+            tm.ToolCallId = call.Id;
+            tm.ToolName = call.Name;
+            tm.Text = text;
+            History.Add(tm);
+        }
+    }
+
+    // ---------- 模型 API 设置窗口 ----------
+
+    internal sealed class AiSettingsForm : Form
+    {
+        private readonly AiConfig _cfg;
+        private readonly ComboBox _presetBox = new ComboBox();
+        private readonly ComboBox _protocolBox = new ComboBox();
+        private readonly TextBox _urlBox = new TextBox();
+        private readonly TextBox _modelBox = new TextBox();
+        private readonly TextBox _keyBox = new TextBox();
+        private readonly ToggleCheck _showKey = new ToggleCheck("显示密钥");
+        private readonly ComboBox _stepsBox = new ComboBox();
+        private readonly Label _hint = new Label();
+        private readonly FlatButton _testBtn = new FlatButton("测试连接", 108, 32);
+        private readonly FlatButton _saveBtn = new FlatButton("保存", 88, 32);
+        private readonly FlatButton _cancelBtn = new FlatButton("取消", 88, 32);
+        private bool _loading;
+
+        public AiSettingsForm(AiConfig cfg)
+        {
+            _cfg = cfg;
+            Text = "AI Agent 设置 · AppUninstaller";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.Ui(9.5F);
+            ClientSize = new Size(Theme.S(620), Theme.S(486));
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+
+            int labelX = Theme.S(24);
+            int ctrlX = Theme.S(152);
+            int ctrlW = Theme.S(620 - 152 - 24);
+
+            Label title = new Label();
+            title.Text = "AI AGENT // 模型 API 设置";
+            title.AutoSize = true;
+            title.Font = Theme.MonoBold(11F);
+            title.ForeColor = Theme.Cyan;
+            title.BackColor = Color.Transparent;
+            title.Location = new Point(labelX, Theme.S(18));
+            Controls.Add(title);
+
+            Label subtitle = new Label();
+            subtitle.Text = "兼容 OpenAI 接口的任意服务商 / 本地 Ollama，以及 Anthropic Claude 原生接口";
+            subtitle.AutoSize = true;
+            subtitle.Font = Theme.Ui(9F);
+            subtitle.ForeColor = Theme.TextMuted;
+            subtitle.BackColor = Color.Transparent;
+            subtitle.Location = new Point(labelX, Theme.S(44));
+            Controls.Add(subtitle);
+
+            // 预设
+            Controls.Add(MakeLabel("服务商预设", 78));
+            StyleCombo(_presetBox, ctrlX, 78, ctrlW);
+            foreach (AiPreset p in AiConfig.GetPresets()) _presetBox.Items.Add(p.Name);
+            _presetBox.SelectedIndexChanged += OnPresetChanged;
+            Controls.Add(_presetBox);
+
+            // 协议
+            Controls.Add(MakeLabel("接口协议", 114));
+            StyleCombo(_protocolBox, ctrlX, 114, ctrlW);
+            _protocolBox.Items.Add("OpenAI 兼容（DeepSeek / 通义 / Kimi / 智谱 / Ollama 等）");
+            _protocolBox.Items.Add("Anthropic 原生（Claude）");
+            Controls.Add(_protocolBox);
+
+            // 地址
+            Controls.Add(MakeLabel("API 地址", 150));
+            Controls.Add(WrapInput(_urlBox, ctrlX, 150, ctrlW, false));
+
+            // 模型
+            Controls.Add(MakeLabel("模型名称", 186));
+            Controls.Add(WrapInput(_modelBox, ctrlX, 186, ctrlW, false));
+
+            // Key
+            Controls.Add(MakeLabel("API Key", 222));
+            Controls.Add(WrapInput(_keyBox, ctrlX, 222, ctrlW, true));
+            _showKey.Location = new Point(ctrlX, Theme.S(258));
+            _showKey.Click += delegate { _keyBox.UseSystemPasswordChar = !_showKey.Checked; };
+            Controls.Add(_showKey);
+
+            // 最大步数
+            Controls.Add(MakeLabel("最大自动步数", 296));
+            StyleCombo(_stepsBox, ctrlX, 296, ctrlW);
+            _stepsBox.Items.Add("8 步（保守）");
+            _stepsBox.Items.Add("12 步（默认）");
+            _stepsBox.Items.Add("20 步（深度）");
+            Controls.Add(_stepsBox);
+
+            // 提示
+            _hint.AutoSize = false;
+            _hint.Location = new Point(labelX, Theme.S(338));
+            _hint.Size = new Size(Theme.S(620 - 48), Theme.S(76));
+            _hint.Font = Theme.Ui(9F);
+            _hint.ForeColor = Theme.TextMuted;
+            _hint.BackColor = Color.Transparent;
+            _hint.Text = "配置保存在本机 %APPDATA%\\AppUninstaller\\ai.cfg，不会写入程序目录。\n所有请求只发送到你填写的 API 地址；删除类操作执行前都会弹窗请你确认。\n本地 Ollama 可留空 API Key；连接失败时请检查地址、模型名与密钥。";
+            Controls.Add(_hint);
+
+            // 按钮
+            _testBtn.SetColors(Theme.Panel, Theme.PanelHover, Theme.TabActive, Theme.Cyan, Theme.Border, true);
+            _testBtn.Font = Theme.UiBold(9F);
+            _testBtn.Location = new Point(labelX, Theme.S(432));
+            _testBtn.Click += OnTestClick;
+            Controls.Add(_testBtn);
+
+            _saveBtn.SetColors(Theme.AccentPressed, Theme.Accent, Theme.AccentPressed, Color.White, Theme.Accent, false);
+            _saveBtn.Font = Theme.UiBold(9F);
+            _saveBtn.Location = new Point(Theme.S(620 - 24 - 88 - 10 - 88), Theme.S(432));
+            _saveBtn.Click += OnSaveClick;
+            Controls.Add(_saveBtn);
+
+            _cancelBtn.Font = Theme.UiBold(9F);
+            _cancelBtn.Location = new Point(Theme.S(620 - 24 - 88), Theme.S(432));
+            _cancelBtn.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+            Controls.Add(_cancelBtn);
+            CancelButton = _cancelBtn;
+            AcceptButton = _saveBtn;
+
+            LoadFromConfig();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Native.UseDarkTitleBar(Handle);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (Pen p = new Pen(Theme.Border))
+            {
+                e.Graphics.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+            }
+            using (SolidBrush b = new SolidBrush(Theme.Accent))
+            {
+                e.Graphics.FillRectangle(b, 0, 0, ClientSize.Width, Math.Max(2, Theme.S(2)));
+            }
+        }
+
+        private Label MakeLabel(string text, int y)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.AutoSize = true;
+            l.ForeColor = Theme.TextMuted;
+            l.Font = Theme.Ui(9.5F);
+            l.BackColor = Color.Transparent;
+            l.Location = new Point(Theme.S(24), Theme.S(y + 6));
+            return l;
+        }
+
+        private void StyleCombo(ComboBox box, int x, int y, int w)
+        {
+            box.DropDownStyle = ComboBoxStyle.DropDownList;
+            box.FlatStyle = FlatStyle.Flat;
+            box.BackColor = Theme.Panel;
+            box.ForeColor = Theme.Text;
+            box.Font = Theme.Ui(9.5F);
+            box.Location = new Point(x, Theme.S(y));
+            box.Width = w;
+        }
+
+        private Panel WrapInput(TextBox tb, int x, int y, int w, bool password)
+        {
+            Panel p = new Panel();
+            p.Location = new Point(x, Theme.S(y));
+            p.Size = new Size(w, Theme.S(28));
+            p.BackColor = Theme.BgInset;
+            p.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+                }
+            };
+            tb.BorderStyle = BorderStyle.None;
+            tb.BackColor = Theme.BgInset;
+            tb.ForeColor = Theme.Text;
+            tb.Font = Theme.Mono(10F);
+            tb.UseSystemPasswordChar = password;
+            tb.Location = new Point(Theme.S(8), Theme.S(5));
+            tb.Width = w - Theme.S(16);
+            p.Controls.Add(tb);
+            return p;
+        }
+
+        private void LoadFromConfig()
+        {
+            _loading = true;
+            int presetIndex = -1;
+            List<AiPreset> presets = AiConfig.GetPresets();
+            for (int i = 0; i < presets.Count; i++)
+            {
+                if (string.Equals(presets[i].Name, _cfg.PresetName, StringComparison.OrdinalIgnoreCase)) { presetIndex = i; break; }
+            }
+            if (presetIndex < 0) presetIndex = presets.Count - 1;
+            _presetBox.SelectedIndex = presetIndex;
+            _protocolBox.SelectedIndex = string.Equals(_cfg.Protocol, "anthropic", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            _urlBox.Text = _cfg.BaseUrl;
+            _modelBox.Text = _cfg.Model;
+            _keyBox.Text = _cfg.ApiKey;
+            _stepsBox.SelectedIndex = _cfg.MaxSteps >= 20 ? 2 : (_cfg.MaxSteps >= 12 ? 1 : 0);
+            _loading = false;
+        }
+
+        private void OnPresetChanged(object sender, EventArgs e)
+        {
+            if (_loading) return;
+            string name = _presetBox.SelectedItem as string;
+            if (string.IsNullOrEmpty(name)) return;
+            foreach (AiPreset p in AiConfig.GetPresets())
+            {
+                if (p.Name != name) continue;
+                if (p.Name == "自定义") return;
+                _protocolBox.SelectedIndex = string.Equals(p.Protocol, "anthropic", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                _urlBox.Text = p.BaseUrl;
+                _modelBox.Text = p.Model;
+                return;
+            }
+        }
+
+        private AiConfig CollectConfig(out string error)
+        {
+            error = null;
+            string url = _urlBox.Text.Trim();
+            string model = _modelBox.Text.Trim();
+            string key = _keyBox.Text.Trim();
+            if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "API 地址必须以 http:// 或 https:// 开头";
+                return null;
+            }
+            if (model.Length == 0) { error = "请填写模型名称"; return null; }
+            if (key.Length == 0 && !AiConfig.IsLocalUrl(url)) { error = "请填写 API Key（本地 Ollama 地址可留空）"; return null; }
+            AiConfig c = new AiConfig();
+            c.PresetName = _presetBox.SelectedItem as string ?? "自定义";
+            c.Protocol = _protocolBox.SelectedIndex == 1 ? "anthropic" : "openai";
+            c.BaseUrl = url;
+            c.Model = model;
+            c.ApiKey = key;
+            c.MaxSteps = _stepsBox.SelectedIndex == 2 ? 20 : (_stepsBox.SelectedIndex == 0 ? 8 : 12);
+            c.TimeoutSeconds = _cfg.TimeoutSeconds;
+            return c;
+        }
+
+        private void SetHint(string text, Color color)
+        {
+            _hint.ForeColor = color;
+            _hint.Text = text;
+        }
+
+        private void OnTestClick(object sender, EventArgs e)
+        {
+            string error;
+            AiConfig temp = CollectConfig(out error);
+            if (temp == null)
+            {
+                SetHint("✖ " + error, Theme.DangerHover);
+                return;
+            }
+            _testBtn.Enabled = false;
+            SetHint("… 正在连接 " + temp.BaseUrl + " ，请稍候…", Theme.TextMuted);
+            Task.Run(delegate
+            {
+                string result = AiClient.Ping(temp);
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke(new Action(delegate
+                        {
+                            SetHint(result, result.StartsWith("✔") ? Theme.Green : Theme.DangerHover);
+                            _testBtn.Enabled = true;
+                        }));
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            });
+        }
+
+        private void OnSaveClick(object sender, EventArgs e)
+        {
+            string error;
+            AiConfig temp = CollectConfig(out error);
+            if (temp == null)
+            {
+                SetHint("✖ " + error, Theme.DangerHover);
+                return;
+            }
+            _cfg.PresetName = temp.PresetName;
+            _cfg.Protocol = temp.Protocol;
+            _cfg.BaseUrl = temp.BaseUrl;
+            _cfg.Model = temp.Model;
+            _cfg.ApiKey = temp.ApiKey;
+            _cfg.MaxSteps = temp.MaxSteps;
+            _cfg.Save();
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
+    // ---------- AI Agent 聊天窗口 ----------
+
+    internal sealed class AgentForm : Form
+    {
+        private readonly MainForm _main;
+        private readonly AppEntry _focusApp;
+        private readonly AiConfig _cfg;
+        private readonly AgentRunner _runner;
+        private readonly RichTextBox _chat = new RichTextBox();
+        private readonly TextBox _input = new TextBox();
+        private readonly Label _modelInfo = new Label();
+        private readonly FlatButton _settingsBtn = new FlatButton("设置", 72, 30);
+        private readonly FlatButton _clearBtn = new FlatButton("清空", 72, 30);
+        private readonly FlatButton _sendBtn = new FlatButton("发送", 84, 34);
+        private readonly FlatButton _stopBtn = new FlatButton("停止", 72, 34);
+        private bool _running;
+
+        public AgentForm(MainForm main, AppEntry focusApp)
+        {
+            _main = main;
+            _focusApp = focusApp;
+            _cfg = AiConfig.Load();
+            _runner = new AgentRunner(_cfg, main, focusApp, ConfirmOnUi);
+            _runner.Log = delegate(string text, Color color) { AppendLog(text, color); };
+
+            Text = "AI Agent 清理助手 · AppUninstaller";
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.Ui(9.5F);
+            ClientSize = new Size(Theme.S(820), Theme.S(600));
+            MinimumSize = new Size(Theme.S(660), Theme.S(460));
+            FormBorderStyle = FormBorderStyle.Sizable;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+
+            int cw = ClientSize.Width;
+
+            // 顶部栏
+            Panel top = new Panel();
+            top.Dock = DockStyle.Top;
+            top.Height = Theme.S(58);
+            top.Width = cw;
+            top.BackColor = Theme.Bg;
+            top.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, top.Height - 1, top.Width, top.Height - 1);
+                }
+            };
+            Label title = new Label();
+            title.Text = "AI AGENT // 清理助手";
+            title.AutoSize = true;
+            title.Font = Theme.MonoBold(11F);
+            title.ForeColor = Theme.Cyan;
+            title.BackColor = Color.Transparent;
+            title.Location = new Point(Theme.S(18), Theme.S(9));
+            top.Controls.Add(title);
+            _modelInfo.AutoSize = false;
+            _modelInfo.AutoEllipsis = true;
+            _modelInfo.Location = new Point(Theme.S(20), Theme.S(33));
+            _modelInfo.Size = new Size(cw - Theme.S(190), Theme.S(20));
+            _modelInfo.Font = Theme.Ui(9F);
+            _modelInfo.ForeColor = Theme.TextMuted;
+            _modelInfo.BackColor = Color.Transparent;
+            _modelInfo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            top.Controls.Add(_modelInfo);
+
+            _settingsBtn.SetColors(Theme.Panel, Theme.TabActive, Theme.AccentPressed, Theme.Cyan, Theme.Accent, true);
+            _settingsBtn.Font = Theme.UiBold(9F);
+            _settingsBtn.Location = new Point(cw - Theme.S(18) - Theme.S(72), Theme.S(14));
+            _settingsBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _settingsBtn.Click += delegate { OpenSettings(); };
+            top.Controls.Add(_settingsBtn);
+
+            _clearBtn.Font = Theme.UiBold(9F);
+            _clearBtn.Location = new Point(cw - Theme.S(18) - Theme.S(72) - Theme.S(8) - Theme.S(72), Theme.S(14));
+            _clearBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _clearBtn.Click += delegate { ClearChat(); };
+            top.Controls.Add(_clearBtn);
+
+            // 底部输入栏
+            Panel bottom = new Panel();
+            bottom.Dock = DockStyle.Bottom;
+            bottom.Height = Theme.S(62);
+            bottom.Width = cw;
+            bottom.BackColor = Theme.Bg;
+            bottom.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, 0, bottom.Width, 0);
+                }
+            };
+
+            int sendX = cw - Theme.S(16) - Theme.S(84);
+            int stopX = sendX - Theme.S(8) - Theme.S(72);
+            int inputW = stopX - Theme.S(12) - Theme.S(16);
+            Panel inputWrap = new Panel();
+            inputWrap.Location = new Point(Theme.S(16), Theme.S(14));
+            inputWrap.Size = new Size(Math.Max(Theme.S(120), inputW), Theme.S(34));
+            inputWrap.BackColor = Theme.BgInset;
+            inputWrap.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            inputWrap.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawRectangle(pen, 0, 0, inputWrap.Width - 1, inputWrap.Height - 1);
+                }
+            };
+            _input.BorderStyle = BorderStyle.None;
+            _input.BackColor = Theme.BgInset;
+            _input.ForeColor = Theme.Text;
+            _input.Font = Theme.Ui(10F);
+            _input.Location = new Point(Theme.S(10), Theme.S(7));
+            _input.Width = Math.Max(Theme.S(80), inputWrap.Width - Theme.S(20));
+            _input.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _input.KeyDown += delegate(object s, KeyEventArgs ke)
+            {
+                if (ke.KeyCode == Keys.Enter)
+                {
+                    ke.SuppressKeyPress = true;
+                    SendCurrent();
+                }
+            };
+            inputWrap.Controls.Add(_input);
+            bottom.Controls.Add(inputWrap);
+
+            _stopBtn.Font = Theme.UiBold(9F);
+            _stopBtn.Location = new Point(stopX, Theme.S(14));
+            _stopBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _stopBtn.Click += delegate { StopRun(); };
+            bottom.Controls.Add(_stopBtn);
+
+            _sendBtn.SetColors(Theme.AccentPressed, Theme.Accent, Theme.AccentPressed, Color.White, Theme.Accent, false);
+            _sendBtn.Font = Theme.UiBold(9F);
+            _sendBtn.Location = new Point(sendX, Theme.S(14));
+            _sendBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _sendBtn.Click += delegate { SendCurrent(); };
+            bottom.Controls.Add(_sendBtn);
+
+            // 对话区
+            Panel chatHost = new Panel();
+            chatHost.Dock = DockStyle.Fill;
+            chatHost.BackColor = Theme.Bg;
+            chatHost.Padding = new Padding(Theme.S(14), Theme.S(10), Theme.S(14), Theme.S(10));
+            chatHost.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                Rectangle r = new Rectangle(Theme.S(10), Theme.S(6), chatHost.Width - Theme.S(20) - 1, chatHost.Height - Theme.S(12) - 1);
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawRectangle(pen, r);
+                }
+            };
+            _chat.Dock = DockStyle.Fill;
+            _chat.BorderStyle = BorderStyle.None;
+            _chat.BackColor = Theme.BgInset;
+            _chat.ForeColor = Theme.Text;
+            _chat.Font = Theme.Ui(9.5F);
+            _chat.ReadOnly = true;
+            _chat.DetectUrls = false;
+            _chat.WordWrap = true;
+            chatHost.Controls.Add(_chat);
+
+            // 停靠顺序：先 Fill 再边缘
+            Controls.Add(chatHost);
+            Controls.Add(bottom);
+            Controls.Add(top);
+
+            FormClosing += delegate { _runner.Cancelled = true; };
+            Shown += delegate
+            {
+                UpdateModelInfo();
+                UpdateButtons();
+                AppendWelcome();
+                if (!_cfg.IsConfigured)
+                {
+                    AppendLog("\n[!] 尚未配置 AI API，先打开设置窗口。\n", Theme.Warning);
+                    BeginInvoke(new Action(delegate { OpenSettings(); }));
+                }
+                _input.Focus();
+            };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Native.UseDarkTitleBar(Handle);
+        }
+
+        private void UpdateModelInfo()
+        {
+            if (_cfg.IsConfigured)
+            {
+                _modelInfo.Text = "模型：" + _cfg.Model + "  ·  " + _cfg.BaseUrl + (_cfg.ApiKey.Length > 0 ? "  ·  Key 已配置" : "  ·  本地无 Key");
+                _modelInfo.ForeColor = Theme.TextMuted;
+            }
+            else
+            {
+                _modelInfo.Text = "未配置 API —— 点右侧「设置」选择服务商并填写 API Key";
+                _modelInfo.ForeColor = Theme.Warning;
+            }
+        }
+
+        private void UpdateButtons()
+        {
+            _sendBtn.Enabled = !_running && _cfg.IsConfigured;
+            _stopBtn.Enabled = _running;
+            _input.Enabled = !_running;
+        }
+
+        private void AppendLog(string text, Color color)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<string, Color>(AppendLog), text, color); }
+                catch (Exception) { }
+                return;
+            }
+            if (_chat.IsDisposed) return;
+            _chat.SelectionStart = _chat.TextLength;
+            _chat.SelectionLength = 0;
+            _chat.SelectionColor = color;
+            _chat.AppendText(text);
+            _chat.SelectionColor = _chat.ForeColor;
+            _chat.ScrollToCaret();
+        }
+
+        private void AppendWelcome()
+        {
+            AppendLog("欢迎使用 AI Agent 清理助手。\n", Theme.Text);
+            AppendLog("我可以调用本地工具：列出已安装应用、扫描残留、浏览文件夹、查看/搜索注册表、读取文本文件；删除任何文件或注册表项之前都会弹窗让你确认。\n\n", Theme.TextMuted);
+            if (_focusApp != null && _focusApp.Kind == "桌面")
+            {
+                AppendLog("当前焦点应用（列表中选中行）：" + _focusApp.Name + "\n", Theme.Cyan);
+                AppendLog("试试：帮我扫描「" + _focusApp.Name + "」卸载后有哪些残留，先只列出，不要删除。\n\n", Theme.TextMuted);
+            }
+            else if (_focusApp != null)
+            {
+                AppendLog("当前焦点应用（列表中选中行）：" + _focusApp.Name + "（" + _focusApp.Kind + "，非桌面程序，一般没有传统残留）\n\n", Theme.Cyan);
+            }
+            AppendLog("出示例子：\n", Theme.TextMuted);
+            AppendLog("  · 列出已安装的桌面程序，帮我找找占空间大的\n", Theme.TextMuted);
+            AppendLog("  · 检查 C:\\Users\\Public\\Documents 下有没有某个软件留下的配置文件夹\n", Theme.TextMuted);
+            AppendLog("  · 查一下 HKCU\\Software 下有没有某软件的设置键\n", Theme.TextMuted);
+            AppendLog("  · 帮我清理刚扫描出的残留（每次删除都会弹窗确认，可以拒绝）\n\n", Theme.TextMuted);
+        }
+
+        private void ClearChat()
+        {
+            if (_running) return;
+            _runner.History.Clear();
+            _chat.Clear();
+            AppendWelcome();
+        }
+
+        private void OpenSettings()
+        {
+            if (_running) return;
+            using (AiSettingsForm f = new AiSettingsForm(_cfg))
+            {
+                if (f.ShowDialog(this) == DialogResult.OK)
+                {
+                    UpdateModelInfo();
+                    UpdateButtons();
+                    AppendLog("\n[设置已保存] 当前模型：" + _cfg.Model + " @ " + _cfg.BaseUrl + "\n", Theme.Green);
+                }
+            }
+        }
+
+        private void SendCurrent()
+        {
+            if (_running) return;
+            string text = _input.Text.Trim();
+            if (text.Length == 0) return;
+            if (!_cfg.IsConfigured)
+            {
+                AppendLog("\n[!] 尚未配置 AI API，请先点右上角「设置」。\n", Theme.Warning);
+                OpenSettings();
+                return;
+            }
+            _input.Text = string.Empty;
+            AppendLog("\n你 > " + text + "\n", Theme.Text);
+            _running = true;
+            UpdateButtons();
+            Task.Run(new Action(delegate { RunTurnSafe(text); }));
+        }
+
+        private void RunTurnSafe(string text)
+        {
+            try
+            {
+                _runner.RunTurn(text);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("✖ 运行异常：" + ex.Message + "\n", Theme.DangerHover);
+            }
+            if (IsDisposed) return;
+            try
+            {
+                BeginInvoke(new Action(delegate
+                {
+                    _running = false;
+                    _runner.Cancelled = false;
+                    UpdateButtons();
+                    _input.Focus();
+                }));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void StopRun()
+        {
+            if (!_running) return;
+            _runner.Cancelled = true;
+            AppendLog("… 正在停止（当前 API 请求返回后结束本轮）\n", Theme.Warning);
+            _stopBtn.Enabled = false;
+        }
+
+        private bool ConfirmOnUi(string title, string body, string okText)
+        {
+            if (IsDisposed || !IsHandleCreated) return false;
+            try
+            {
+                if (InvokeRequired)
+                {
+                    return (bool)Invoke(new AgentConfirmHandler(ConfirmOnUi), title, body, okText);
+                }
+                return GeekDialog.Confirm(this, title, body, okText, true);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
+
     // ---------- 数据模型 ----------
 
     internal sealed class AppEntry
     {
         public string Name = string.Empty;
+        public string OriginalName = string.Empty; // 系统原始名称，供搜索 / 悬停提示 / 残留匹配使用
         public string Version = string.Empty;
         public string Publisher = string.Empty;
         public string Kind = string.Empty;      // 桌面 / Store
@@ -811,6 +3494,25 @@ namespace AppUninstaller
         public string Uninstall;
         public string QuietUninstall;
         public string PackageFullName;
+        // 强制删除用：来源注册表位置与推断的安装目录
+        public RegistryHive RegHive;
+        public RegistryView RegView;
+        public string RegSubKey = string.Empty;
+        public string InstallDir = string.Empty;
+        // AI Agent 补充的残留候选（与启发式扫描结果合并到强制删除）
+        public List<LeftoverItem> AiExtras;
+    }
+
+    // 强制删除的残留项
+    internal sealed class LeftoverItem
+    {
+        public string Kind = string.Empty;      // 注册表项 / 注册表值 / 文件夹 / 快捷方式
+        public string Target = string.Empty;    // 展示用路径
+        public RegistryHive Hive;
+        public RegistryView View;
+        public string KeyPath = string.Empty;
+        public string ValueName;                // null 表示删除整个子键
+        public string FilePath = string.Empty;
     }
 
     internal sealed class ProcResult
@@ -893,7 +3595,7 @@ namespace AppUninstaller
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "v2.2";
+        private const string AppVersion = "v2.4";
 
         private readonly List<AppEntry> _all = new List<AppEntry>();
         private readonly Timer _searchTimer = new Timer();
@@ -905,6 +3607,7 @@ namespace AppUninstaller
         private int _loadingParts;
         private bool _loading;
         private bool _busy;
+        private bool _scanning;
         private bool _suppressCheckEvents;
         private bool _emptyBlink = true;
         private bool _searchFocused;
@@ -939,6 +3642,8 @@ namespace AppUninstaller
         private readonly ToggleCheck _silent = new ToggleCheck("静默卸载");
         private readonly ToggleCheck _provisioned = new ToggleCheck("移除 Store 预装包");
         private readonly FlatButton _refresh = new FlatButton("刷新", 76, 30);
+        private readonly FlatButton _forceDelete = new FlatButton("强制删除", 104, 30);
+        private readonly FlatButton _aiButton = new FlatButton("AI 助手", 96, 30);
         private readonly FlatButton _uninstall = new FlatButton("卸载选中", 132, 30);
         private readonly DoubleBufferedPanel _card = new DoubleBufferedPanel();
         private readonly DoubleBufferedPanel _listHeader = new DoubleBufferedPanel();
@@ -1193,6 +3898,12 @@ namespace AppUninstaller
             _searchPlaceholder.BringToFront();
             LayoutSearchBox();
 
+            _aiButton.Font = Theme.UiBold(9.5F);
+            _aiButton.SetColors(Theme.Panel, Theme.TabActive, Theme.AccentPressed, Theme.Cyan, Theme.Accent, true);
+            _aiButton.Click += delegate { OpenAgentDialog(); };
+            _tip.SetToolTip(_aiButton, "打开 AI Agent 智能清理助手（可配置大模型 API，自动调用本地工具检查 / 清理，删除前会弹窗确认）");
+            _header.Controls.Add(_aiButton);
+
             _header.Controls.Add(_searchBox);
             _root.Controls.Add(_header, 0, 0);
         }
@@ -1269,11 +3980,20 @@ namespace AppUninstaller
             _refresh.SetColors(Theme.Panel, Theme.PanelHover, Theme.Border, Theme.Text, Theme.Border, true);
             _refresh.Click += delegate { LoadApps(); };
 
+            _forceDelete.Font = Theme.UiBold(9.5F);
+            _forceDelete.Margin = new Padding(0, 0, Theme.S(8), 0);
+            _forceDelete.SetColors(Theme.Panel, Color.FromArgb(58, 22, 22), Theme.DangerPressed, Theme.DangerHover, Theme.Danger, true);
+            _forceDelete.Enabled = false;
+            _forceDelete.Click += OnForceDeleteClick;
+
             _selectAll.SetColors(Theme.Panel, Theme.PanelHover, Theme.Border, Theme.TextMuted, Theme.Border, true);
             _clearSelection.SetColors(Theme.Panel, Theme.PanelHover, Theme.Border, Theme.TextMuted, Theme.Border, true);
 
+            _tip.SetToolTip(_forceDelete, "强制删除：先尝试卸载，再清扫注册表残留、安装目录、启动项与快捷方式");
+
             _rightTools.Controls.Add(_uninstall);
             _rightTools.Controls.Add(_refresh);
+            _rightTools.Controls.Add(_forceDelete);
 
             _toolbar.Controls.Add(_rightTools);
             _toolbar.Controls.Add(_leftTools);
@@ -1560,14 +4280,28 @@ namespace AppUninstaller
                 }
                 else if (e.ColumnIndex == 1)
                 {
-                    if (app.Kind != "桌面" && app.PackageName.Length > 0 && app.PackageName != app.Name)
+                    StringBuilder tip = new StringBuilder();
+                    if (app.OriginalName.Length > 0 && app.OriginalName != app.Name)
                     {
-                        e.ToolTipText = "包名：" + app.PackageName + "\n" + app.PackageFullName;
+                        tip.AppendLine("原名：" + app.OriginalName);
                     }
-                    else
+                    if (app.Publisher.Length > 0)
                     {
-                        e.ToolTipText = app.Name;
+                        tip.AppendLine("发布者：" + app.Publisher);
                     }
+                    if (app.InstallDir.Length > 0)
+                    {
+                        tip.AppendLine("安装位置：" + app.InstallDir);
+                    }
+                    if (app.Kind != "桌面" && app.PackageName.Length > 0 && app.PackageName != app.Name && app.PackageName != app.OriginalName)
+                    {
+                        tip.AppendLine("包名：" + app.PackageName);
+                    }
+                    if (app.PackageFullName.Length > 0 && app.PackageFullName != app.Name)
+                    {
+                        tip.AppendLine("包全名：" + app.PackageFullName);
+                    }
+                    e.ToolTipText = tip.Length > 0 ? tip.ToString().TrimEnd() : app.Name;
                 }
             };
             _grid.DataError += delegate(object sender, DataGridViewDataErrorEventArgs e)
@@ -1976,7 +4710,9 @@ namespace AppUninstaller
             int edge = Theme.S(24);
             int left = _header.ClientSize.Width - _searchBox.Width - edge;
             int top = Math.Max(0, (_header.Height - _searchBox.Height) / 2);
-            _searchBox.Location = new Point(Math.Max(edge, left), top);
+            int searchLeft = Math.Max(edge, left);
+            _searchBox.Location = new Point(searchLeft, top);
+            _aiButton.Location = new Point(Math.Max(edge, searchLeft - _aiButton.Width - Theme.S(10)), Math.Max(0, (_header.Height - _aiButton.Height) / 2));
         }
 
         private void LayoutSearchBox()
@@ -2137,7 +4873,8 @@ namespace AppUninstaller
                         }
 
                         AppEntry entry = new AppEntry();
-                        entry.Name = displayName;
+                        entry.OriginalName = displayName;
+                        entry.Name = FriendlyCatalog.Resolve(displayName, string.Empty, "桌面");
                         entry.Version = GetStringValue(key, "DisplayVersion");
                         entry.Publisher = GetStringValue(key, "Publisher");
                         entry.Kind = "桌面";
@@ -2146,7 +4883,20 @@ namespace AppUninstaller
                         entry.Uninstall = uninstall;
                         entry.QuietUninstall = quiet;
                         entry.PackageName = entry.Name;
-                        entry.SearchKey = entry.Name + "\n" + entry.Publisher;
+                        entry.RegHive = hive;
+                        entry.RegView = view;
+                        entry.RegSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + subName;
+                        string installDir = GetStringValue(key, "InstallLocation").Trim().Trim('"');
+                        if (installDir.Length == 0)
+                        {
+                            installDir = GuessDirFromPath(GetStringValue(key, "DisplayIcon"));
+                        }
+                        if (installDir.Length == 0)
+                        {
+                            installDir = GuessDirFromPath(uninstall.Length > 0 ? uninstall : quiet);
+                        }
+                        entry.InstallDir = installDir;
+                        entry.SearchKey = entry.Name + "\n" + entry.OriginalName + "\n" + entry.Publisher;
                         result.Add(entry);
                     }
                 }
@@ -2201,7 +4951,9 @@ namespace AppUninstaller
                 bool nonRemovable = string.Equals(parts[6].Trim(), "True", StringComparison.OrdinalIgnoreCase);
                 entry.Kind = nonRemovable ? "系统" : (isFramework ? "框架" : "Store");
                 entry.Scope = "当前用户";
-                entry.SearchKey = entry.Name + "\n" + entry.PackageName + "\n" + entry.Publisher;
+                entry.OriginalName = entry.Name;
+                entry.Name = FriendlyCatalog.Resolve(entry.Name, entry.PackageName, entry.Kind);
+                entry.SearchKey = entry.Name + "\n" + entry.OriginalName + "\n" + entry.PackageName + "\n" + entry.Publisher;
                 if (entry.PackageName.Length == 0 || entry.PackageFullName.Length == 0)
                 {
                     continue;
@@ -2362,18 +5114,20 @@ namespace AppUninstaller
             {
                 return;
             }
-            bool locked = _busy || _loading;
+            bool locked = _busy || _loading || _scanning;
             int selected = CountSelected();
 
             _refresh.Enabled = !locked;
+            _aiButton.Enabled = !_busy && !_scanning;
             _selectAll.Enabled = !locked;
             _clearSelection.Enabled = !locked;
-            _filterAll.Enabled = !_busy;
-            _filterDesktop.Enabled = !_busy;
-            _filterStore.Enabled = !_busy;
+            _filterAll.Enabled = !_busy && !_scanning;
+            _filterDesktop.Enabled = !_busy && !_scanning;
+            _filterStore.Enabled = !_busy && !_scanning;
 
             _uninstall.Text = selected > 0 ? "卸载选中 (" + selected + ")" : "卸载选中";
             _uninstall.Enabled = selected > 0 && !locked;
+            _forceDelete.Enabled = selected > 0 && !locked;
 
             bool showEmpty = _shown == 0;
             if (_empty.Visible != showEmpty)
@@ -2397,6 +5151,12 @@ namespace AppUninstaller
             if (_busy)
             {
                 status = "正在卸载 " + _uninstallCurrent + "（" + _uninstallDone + "/" + _uninstallTotal + "）";
+                dot = Theme.Warning;
+                marquee = true;
+            }
+            else if (_scanning)
+            {
+                status = "正在扫描残留（注册表 / 文件 / 快捷方式）…";
                 dot = Theme.Warning;
                 marquee = true;
             }
@@ -2456,7 +5216,11 @@ namespace AppUninstaller
             body.AppendLine("你选择的是受保护组件：");
             body.AppendLine();
             body.AppendLine("  ▸ " + app.Name + "  [" + app.Kind + "]");
-            if (app.PackageName.Length > 0 && app.PackageName != app.Name)
+            if (app.OriginalName.Length > 0 && app.OriginalName != app.Name)
+            {
+                body.AppendLine("    原名：" + app.OriginalName);
+            }
+            if (app.PackageName.Length > 0 && app.PackageName != app.Name && app.PackageName != app.OriginalName)
             {
                 body.AppendLine("    包名：" + app.PackageName);
             }
@@ -2669,6 +5433,765 @@ namespace AppUninstaller
             LoadApps();
         }
 
+        // ---------- AI Agent 清理助手 ----------
+
+        private void OpenAgentDialog()
+        {
+            if (_busy || _scanning)
+            {
+                return;
+            }
+            AppEntry focus = null;
+            if (_grid.CurrentRow != null)
+            {
+                focus = _grid.CurrentRow.Tag as AppEntry;
+            }
+            using (AgentForm form = new AgentForm(this, focus))
+            {
+                form.ShowDialog(this);
+            }
+            LoadApps();
+        }
+
+        internal List<AppEntry> SnapshotApps()
+        {
+            if (InvokeRequired)
+            {
+                return (List<AppEntry>)Invoke(new Func<List<AppEntry>>(SnapshotApps));
+            }
+            lock (_all)
+            {
+                return new List<AppEntry>(_all);
+            }
+        }
+
+        // ---------- 强制删除（卸载 + 清扫残留） ----------
+
+        private async void OnForceDeleteClick(object sender, EventArgs e)
+        {
+            if (_busy || _loading || _scanning)
+            {
+                return;
+            }
+
+            List<AppEntry> selected = new List<AppEntry>();
+            foreach (DataGridViewRow row in _grid.Rows)
+            {
+                object value = row.Cells[0].Value;
+                if (value is bool && (bool)value && row.Tag is AppEntry)
+                {
+                    selected.Add((AppEntry)row.Tag);
+                }
+            }
+            if (selected.Count == 0)
+            {
+                return;
+            }
+
+            _scanning = true;
+            UpdateUiState();
+
+            List<LeftoverItem> items = new List<LeftoverItem>();
+            try
+            {
+                items = await Task.Run(delegate
+                {
+                    List<LeftoverItem> all = new List<LeftoverItem>();
+                    HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (AppEntry app in selected)
+                    {
+                        foreach (LeftoverItem item in ScanLeftovers(app))
+                        {
+                            string key = item.Kind + "|" + item.Target + "|" + item.Hive + "|" + item.View;
+                            if (seen.Add(key))
+                            {
+                                all.Add(item);
+                            }
+                        }
+                        List<LeftoverItem> extras = app.AiExtras;
+                        if (extras != null)
+                        {
+                            foreach (LeftoverItem item in extras)
+                            {
+                                string key = item.Kind + "|" + item.Target + "|" + item.Hive + "|" + item.View;
+                                if (seen.Add(key))
+                                {
+                                    all.Add(item);
+                                }
+                            }
+                        }
+                    }
+                    return all;
+                });
+            }
+            catch (Exception ex)
+            {
+                _scanning = false;
+                UpdateUiState();
+                GeekDialog.Info(this, "扫描失败", "扫描残留时出错：" + ex.Message, true);
+                return;
+            }
+
+            _scanning = false;
+            UpdateUiState();
+
+            if (IsDisposed || _busy)
+            {
+                return;
+            }
+
+            StringBuilder preview = new StringBuilder();
+            preview.AppendLine("强制删除将执行：");
+            preview.AppendLine();
+            preview.AppendLine("① 先尝试调用原卸载程序 / 移除 Store 包（失败也不影响后续清理）");
+            foreach (AppEntry app in selected)
+            {
+                preview.AppendLine("   ▸ " + app.Name + "  [" + app.Kind + "]");
+            }
+            preview.AppendLine();
+            if (items.Count == 0)
+            {
+                preview.AppendLine("② 未扫描到注册表 / 文件夹 / 快捷方式残留。");
+            }
+            else
+            {
+                preview.AppendLine("② 清扫以下残留（共 " + items.Count + " 项）：");
+                preview.AppendLine();
+                int shown = 0;
+                foreach (LeftoverItem item in items)
+                {
+                    if (shown >= 70)
+                    {
+                        preview.AppendLine("   … 其余 " + (items.Count - shown) + " 项");
+                        break;
+                    }
+                    preview.AppendLine("   [" + item.Kind + "] " + item.Target);
+                    shown++;
+                }
+            }
+
+            int protectedCount = 0;
+            foreach (AppEntry app in selected)
+            {
+                if (IsProtected(app))
+                {
+                    protectedCount++;
+                }
+            }
+            if (protectedCount > 0)
+            {
+                preview.AppendLine();
+                preview.AppendLine("！所选包含 " + protectedCount + " 个受保护组件：");
+                foreach (AppEntry app in selected)
+                {
+                    if (IsProtected(app))
+                    {
+                        preview.AppendLine("   ▸ " + app.Name + "（" + app.Kind + "）— " + ProtectionReason(app));
+                    }
+                }
+            }
+            preview.AppendLine();
+            preview.AppendLine("删除后不可恢复，确定继续？");
+
+            if (!GeekDialog.Confirm(this, "强制删除确认", preview.ToString(), "确认强制删除", true))
+            {
+                return;
+            }
+
+            List<AppEntry> apps = selected;
+            List<LeftoverItem> cleanItems = items;
+            _busy = true;
+            _uninstallTotal = apps.Count;
+            _uninstallDone = 0;
+            _uninstallCurrent = string.Empty;
+            UpdateUiState();
+
+            int removed = 0;
+            int failed = 0;
+            StringBuilder failures = new StringBuilder();
+
+            try
+            {
+                await Task.Run(delegate
+                {
+                    for (int i = 0; i < apps.Count; i++)
+                    {
+                        AppEntry app = apps[i];
+                        string appName = app.Name;
+                        int order = i + 1;
+                        PostToUi(delegate
+                        {
+                            _uninstallCurrent = appName;
+                            _uninstallDone = order;
+                            UpdateUiState();
+                        });
+
+                        // 先尝试常规卸载，失败也没关系，后续残留清扫兜底
+                        try
+                        {
+                            if (app.Kind == "桌面")
+                            {
+                                UninstallDesktopApp(app, true);
+                            }
+                            else
+                            {
+                                RemoveStoreApp(app, true);
+                            }
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+
+                    foreach (LeftoverItem item in cleanItems)
+                    {
+                        string error;
+                        if (DeleteLeftover(item, out error))
+                        {
+                            removed++;
+                        }
+                        else
+                        {
+                            failed++;
+                            failures.AppendLine("   ▸ [" + item.Kind + "] " + item.Target
+                                + (error != null && error.Length > 0 ? " → " + error : string.Empty));
+                        }
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                failures.AppendLine("   ▸ 内部错误：" + ex.Message);
+            }
+
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            _busy = false;
+            _uninstallCurrent = string.Empty;
+            UpdateUiState();
+
+            StringBuilder result = new StringBuilder();
+            result.AppendFormat("已尝试卸载 {0} 个应用；清扫残留：成功 {1} 项，失败 {2} 项。", selected.Count, removed, failed);
+            if (failures.Length > 0)
+            {
+                result.AppendLine();
+                result.AppendLine();
+                result.Append(failures.ToString().TrimEnd());
+            }
+            result.AppendLine();
+            result.AppendLine();
+            result.Append("被占用的文件（如正在运行的进程）可能无法删除，建议关闭相关程序或重启后再刷新确认。");
+
+            GeekDialog.Info(this, "强制删除结果", result.ToString(), failed > 0);
+            LoadApps();
+        }
+
+        internal static List<LeftoverItem> ScanLeftovers(AppEntry app)
+        {
+            List<LeftoverItem> items = new List<LeftoverItem>();
+            if (app.Kind != "桌面")
+            {
+                // Store 应用由 Remove-AppxPackage 统一移除，不直接翻文件系统
+                return items;
+            }
+
+            // 1) 卸载登记项本身
+            if (app.RegSubKey.Length > 0)
+            {
+                AddRegKey(items, app.RegHive, app.RegView, app.RegSubKey);
+            }
+
+            // 2) SOFTWARE\<名称> 同名软件键（HKLM / HKCU）
+            string sourceName = app.OriginalName.Length > 0 ? app.OriginalName : app.Name;
+            HashSet<string> names = BuildNameSet(sourceName);
+            if (names.Count > 0)
+            {
+                ScanSoftwareByName(items, RegistryHive.LocalMachine, RegistryView.Registry64, names);
+                ScanSoftwareByName(items, RegistryHive.LocalMachine, RegistryView.Registry32, names);
+                ScanSoftwareByName(items, RegistryHive.CurrentUser, RegistryView.Default, names);
+            }
+
+            // 3) App Paths 中指向安装目录的项
+            string installDir = app.InstallDir;
+            bool safeDir = IsSafeDirectory(installDir);
+            if (safeDir)
+            {
+                ScanAppPaths(items, RegistryHive.LocalMachine, RegistryView.Registry64, installDir);
+                ScanAppPaths(items, RegistryHive.LocalMachine, RegistryView.Registry32, installDir);
+                ScanAppPaths(items, RegistryHive.CurrentUser, RegistryView.Default, installDir);
+            }
+
+            // 4) 开机启动项 Run / RunOnce
+            string norm = NormalizeName(sourceName);
+            if (norm.Length >= 3 || safeDir)
+            {
+                ScanRunEntries(items, RegistryHive.LocalMachine, RegistryView.Registry64, norm, safeDir ? installDir : string.Empty);
+                ScanRunEntries(items, RegistryHive.LocalMachine, RegistryView.Registry32, norm, safeDir ? installDir : string.Empty);
+                ScanRunEntries(items, RegistryHive.CurrentUser, RegistryView.Default, norm, safeDir ? installDir : string.Empty);
+            }
+
+            // 5) 安装目录 + 常见目录中的同名文件夹
+            if (safeDir && Directory.Exists(installDir))
+            {
+                AddFolder(items, installDir);
+            }
+            if (norm.Length >= 3 && !IsGenericName(norm))
+            {
+                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string[] parents = new string[]
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    localApp,
+                    Path.Combine(localApp, "Programs"),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
+                };
+                foreach (string parent in parents)
+                {
+                    try
+                    {
+                        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
+                        {
+                            continue;
+                        }
+                        foreach (string dir in Directory.GetDirectories(parent))
+                        {
+                            if (NormalizeName(Path.GetFileName(dir)) == norm && IsSafeDirectory(dir))
+                            {
+                                AddFolder(items, dir);
+                            }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+
+            // 6) 桌面 / 开始菜单快捷方式
+            if (norm.Length >= 3 && !IsGenericName(norm))
+            {
+                string[] roots = new string[]
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms)
+                };
+                foreach (string root in roots)
+                {
+                    try
+                    {
+                        if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+                        {
+                            continue;
+                        }
+                        foreach (string file in Directory.GetFiles(root, "*.lnk", SearchOption.AllDirectories))
+                        {
+                            if (NormalizeName(Path.GetFileNameWithoutExtension(file)) == norm)
+                            {
+                                LeftoverItem item = new LeftoverItem();
+                                item.Kind = "快捷方式";
+                                item.Target = file;
+                                item.FilePath = file;
+                                items.Add(item);
+                            }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+
+            return items;
+        }
+
+        private static void AddRegKey(List<LeftoverItem> items, RegistryHive hive, RegistryView view, string keyPath)
+        {
+            LeftoverItem item = new LeftoverItem();
+            item.Kind = "注册表项";
+            item.Hive = hive;
+            item.View = view;
+            item.KeyPath = keyPath;
+            item.ValueName = null;
+            item.Target = HiveName(hive) + "\\" + keyPath;
+            items.Add(item);
+        }
+
+        private static void AddRegValue(List<LeftoverItem> items, string kind, RegistryHive hive, RegistryView view, string keyPath, string valueName)
+        {
+            LeftoverItem item = new LeftoverItem();
+            item.Kind = kind;
+            item.Hive = hive;
+            item.View = view;
+            item.KeyPath = keyPath;
+            item.ValueName = valueName;
+            item.Target = HiveName(hive) + "\\" + keyPath + "\\" + valueName;
+            items.Add(item);
+        }
+
+        private static string HiveName(RegistryHive hive)
+        {
+            if (hive == RegistryHive.CurrentUser) return "HKCU";
+            if (hive == RegistryHive.LocalMachine) return "HKLM";
+            return hive.ToString();
+        }
+
+        internal static string HiveLabel(RegistryHive hive, RegistryView view)
+        {
+            if (hive == RegistryHive.CurrentUser) return "HKCU";
+            if (hive == RegistryHive.LocalMachine && view == RegistryView.Registry32) return "HKLM32";
+            if (hive == RegistryHive.LocalMachine) return "HKLM";
+            return hive.ToString();
+        }
+
+        private static void AddFolder(List<LeftoverItem> items, string dir)
+        {
+            string final = dir;
+            try
+            {
+                final = Path.GetFullPath(dir).TrimEnd('\\');
+            }
+            catch (Exception)
+            {
+            }
+            LeftoverItem item = new LeftoverItem();
+            item.Kind = "文件夹";
+            item.FilePath = final;
+            item.Target = final;
+            items.Add(item);
+        }
+
+        private static HashSet<string> BuildNameSet(string appName)
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string norm = NormalizeName(appName);
+            if (norm.Length >= 4 && !IsGenericName(norm))
+            {
+                set.Add(norm);
+            }
+            string normTrim = NormalizeName(StripTrailingVersion(appName));
+            if (normTrim.Length >= 4 && normTrim != norm && !IsGenericName(normTrim))
+            {
+                set.Add(normTrim);
+            }
+            return set;
+        }
+
+        // 去掉尾部纯版本号片段："Foo 12.3" -> "Foo"
+        private static string StripTrailingVersion(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return string.Empty;
+            string s = name.Trim();
+            while (true)
+            {
+                int sp = s.LastIndexOf(' ');
+                if (sp <= 0) break;
+                string tail = s.Substring(sp + 1);
+                bool hasDigit = false;
+                bool hasLetter = false;
+                foreach (char c in tail)
+                {
+                    if (char.IsDigit(c)) hasDigit = true;
+                    if (char.IsLetter(c)) hasLetter = true;
+                }
+                if (!hasDigit || hasLetter) break;
+                s = s.Substring(0, sp).Trim();
+            }
+            return s;
+        }
+
+        private static void ScanSoftwareByName(List<LeftoverItem> items, RegistryHive hive, RegistryView view, HashSet<string> names)
+        {
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey software = baseKey.OpenSubKey("SOFTWARE"))
+                {
+                    if (software == null) return;
+                    foreach (string sub in software.GetSubKeyNames())
+                    {
+                        if (names.Contains(NormalizeName(sub)))
+                        {
+                            AddRegKey(items, hive, view, "SOFTWARE\\" + sub);
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static void ScanAppPaths(List<LeftoverItem> items, RegistryHive hive, RegistryView view, string installDir)
+        {
+            string prefix = installDir.TrimEnd('\\') + "\\";
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                using (RegistryKey ap = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"))
+                {
+                    if (ap == null) return;
+                    foreach (string sub in ap.GetSubKeyNames())
+                    {
+                        using (RegistryKey k = ap.OpenSubKey(sub))
+                        {
+                            if (k == null) continue;
+                            string target = GetStringValue(k, string.Empty);
+                            if (target.Length == 0) continue;
+                            try
+                            {
+                                string normTarget = Path.GetFullPath(Environment.ExpandEnvironmentVariables(target.Trim().Trim('"')));
+                                if (normTarget.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(normTarget, installDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    AddRegKey(items, hive, view, @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + sub);
+                                }
+                            }
+                            catch (Exception)
+                            {
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static void ScanRunEntries(List<LeftoverItem> items, RegistryHive hive, RegistryView view, string normName, string installDir)
+        {
+            string[] paths = new string[]
+            {
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"
+            };
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(hive, view))
+                {
+                    foreach (string path in paths)
+                    {
+                        using (RegistryKey run = baseKey.OpenSubKey(path))
+                        {
+                            if (run == null) continue;
+                            foreach (string valueName in run.GetValueNames())
+                            {
+                                string data = string.Empty;
+                                try
+                                {
+                                    data = Convert.ToString(run.GetValue(valueName)) ?? string.Empty;
+                                }
+                                catch (Exception)
+                                {
+                                }
+                                bool byName = normName.Length >= 3 && !IsGenericName(normName)
+                                    && NormalizeName(valueName) == normName;
+                                bool byPath = installDir.Length > 0
+                                    && data.IndexOf(installDir, StringComparison.OrdinalIgnoreCase) >= 0;
+                                if (byName || byPath)
+                                {
+                                    AddRegValue(items, "启动项", hive, view, path, valueName);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        internal static string NormalizeName(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            StringBuilder sb = new StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                if (char.IsLetterOrDigit(c))
+                {
+                    sb.Append(char.ToLowerInvariant(c));
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static readonly string[] GenericNames = new string[]
+        {
+            "microsoft", "windows", "system", "system32", "syswow64", "program", "programs", "programfiles", "programfilesx86",
+            "programdata", "common", "commonfiles", "temp", "tmp", "users", "user", "public", "default", "app", "apps",
+            "application", "applications", "update", "updater", "updates", "setup", "installer", "uninstall", "service",
+            "services", "driver", "drivers", "runtime", "runtimes", "shared", "cache", "packages", "data", "config",
+            "settings", "tools", "game", "games", "intel", "amd", "nvidia", "realtek", "google", "chrome", "edge",
+            "firefox", "tencent", "baidu", "alibaba", "asus", "lenovo", "dell", "hp", "acer", "samsung", "logitech",
+            "razer", "steam", "discord", "python", "java", "node", "nodejs", "desktop", "downloads", "documents",
+            "start", "menu", "startup", "bin", "lib", "library", "framework", "frameworks", "redistributable",
+            "visual", "studio", "code", "office", "onedrive", "xbox", "store", "microsoftstore"
+        };
+
+        private static bool IsGenericName(string normalized)
+        {
+            if (normalized.Length == 0) return true;
+            foreach (string g in GenericNames)
+            {
+                if (g == normalized) return true;
+            }
+            return false;
+        }
+
+        // 删除前的安全边界：禁止删系统目录、盘符根、用户 / 公共目录等
+        internal static bool IsSafeDirectory(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string full;
+            try
+            {
+                full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'))).TrimEnd('\\');
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            if (full.Length < 8) return false;
+            string root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root)) return false;
+            if (string.Equals(full, root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return false;
+
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
+            if (windows.Length > 0 && full.StartsWith(windows + "\\", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            string[] reserved = new string[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms)
+            };
+            foreach (string r in reserved)
+            {
+                if (r.Length > 0 && string.Equals(full, r.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            string leaf = NormalizeName(Path.GetFileName(full));
+            if (leaf.Length == 0 || IsGenericName(leaf))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        private static bool DeleteLeftover(LeftoverItem item, out string error)
+        {
+            error = null;
+            if (item.Kind == "文件夹")
+            {
+                return DeleteFolder(item.FilePath, out error);
+            }
+            if (item.Kind == "快捷方式" || item.Kind == "文件")
+            {
+                return DeleteFile(item.FilePath, out error);
+            }
+            return DeleteRegistryItem(item, out error);
+        }
+
+        private static bool DeleteFolder(string path, out string error)
+        {
+            error = null;
+            try
+            {
+                if (!IsSafeDirectory(path))
+                {
+                    error = "目录不在允许删除范围内，已跳过";
+                    return false;
+                }
+                if (!Directory.Exists(path))
+                {
+                    return true;
+                }
+                Directory.Delete(path, true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static bool DeleteFile(string path, out string error)
+        {
+            error = null;
+            try
+            {
+                if (!File.Exists(path)) return true;
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Delete(path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static bool DeleteRegistryItem(LeftoverItem item, out string error)
+        {
+            error = null;
+            try
+            {
+                using (RegistryKey baseKey = RegistryKey.OpenBaseKey(item.Hive, item.View))
+                {
+                    if (item.ValueName != null)
+                    {
+                        using (RegistryKey key = baseKey.OpenSubKey(item.KeyPath, true))
+                        {
+                            if (key == null) return true;
+                            key.DeleteValue(item.ValueName, false);
+                        }
+                        return true;
+                    }
+                    int idx = item.KeyPath.LastIndexOf('\\');
+                    if (idx <= 0)
+                    {
+                        error = "无效的注册表路径";
+                        return false;
+                    }
+                    string parentPath = item.KeyPath.Substring(0, idx);
+                    string leaf = item.KeyPath.Substring(idx + 1);
+                    using (RegistryKey parent = baseKey.OpenSubKey(parentPath, true))
+                    {
+                        if (parent == null) return true;
+                        parent.DeleteSubKeyTree(leaf, false);
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
         private static ProcResult UninstallDesktopApp(AppEntry app, bool silent)
         {
             string fileName;
@@ -2805,7 +6328,56 @@ namespace AppUninstaller
             return (text ?? string.Empty).Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
         }
 
-        private static string GetStringValue(RegistryKey key, string name)
+        // 从 DisplayIcon / UninstallString 这类路径字段推断安装目录
+        private static string GuessDirFromPath(string raw)
+        {
+            if (string.IsNullOrEmpty(raw))
+            {
+                return string.Empty;
+            }
+            string s = raw.Trim();
+            if (s.Length > 0 && s[0] == '"')
+            {
+                s = s.Substring(1);
+            }
+            int exeIdx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIdx > 0)
+            {
+                s = s.Substring(0, exeIdx + 4);
+            }
+            else
+            {
+                int comma = s.LastIndexOf(',');
+                if (comma > 0 && comma > s.Length - 6)
+                {
+                    s = s.Substring(0, comma);
+                }
+            }
+            s = s.Trim().Trim('"');
+            if (s.Length == 0 || s.IndexOf(' ') == 0)
+            {
+                return string.Empty;
+            }
+            try
+            {
+                s = Path.GetFullPath(Environment.ExpandEnvironmentVariables(s));
+                if (Directory.Exists(s))
+                {
+                    return s;
+                }
+                string dir = Path.GetDirectoryName(s);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                {
+                    return dir;
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return string.Empty;
+        }
+
+        internal static string GetStringValue(RegistryKey key, string name)
         {
             object value = key.GetValue(name);
             return value == null ? string.Empty : Convert.ToString(value).Trim();
