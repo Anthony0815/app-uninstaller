@@ -438,6 +438,8 @@ namespace XiaoXuanCleaner
             Width = MeasureWidth();
         }
 
+        public event EventHandler CheckedChanged;
+
         public bool Checked
         {
             get { return _checked; }
@@ -447,8 +449,15 @@ namespace XiaoXuanCleaner
                 {
                     _checked = value;
                     Invalidate();
+                    OnCheckedChanged(EventArgs.Empty);
                 }
             }
+        }
+
+        private void OnCheckedChanged(EventArgs e)
+        {
+            EventHandler handler = CheckedChanged;
+            if (handler != null) handler(this, e);
         }
 
         private int MeasureWidth()
@@ -1828,6 +1837,1232 @@ namespace XiaoXuanCleaner
         }
     }
 
+    // ---------- 垃圾 / 缓存清理（系统垃圾扫描与清理；清理前必须经用户确认） ----------
+
+    internal sealed class JunkTarget
+    {
+        public string Path;
+        public string[] Patterns;
+        public bool Recursive;
+    }
+
+    internal sealed class JunkCategory
+    {
+        public string Id;
+        public string Name;
+        public string Description;
+        public string Risk;
+        public bool IsRecycleBin;
+        public bool SelectedByDefault;
+        public long Bytes;
+        public int Files;
+        public int Skipped;
+        public bool Scanned;
+        public readonly List<JunkTarget> Targets = new List<JunkTarget>();
+
+        public bool HasJunk
+        {
+            get { return Bytes > 0 || Files > 0; }
+        }
+    }
+
+    internal sealed class JunkCleanResult
+    {
+        public long FreedBytes;
+        public int RemovedFiles;
+        public int RemovedDirs;
+        public int SkippedFiles;
+
+        public void Add(JunkCleanResult other)
+        {
+            if (other == null) return;
+            FreedBytes += other.FreedBytes;
+            RemovedFiles += other.RemovedFiles;
+            RemovedDirs += other.RemovedDirs;
+            SkippedFiles += other.SkippedFiles;
+        }
+    }
+
+    internal static class JunkCleaner
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SHQUERYRBINFO
+        {
+            public int cbSize;
+            public long i64Size;
+            public long i64NumItems;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHQueryRecycleBin(string pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SHEmptyRecycleBin(IntPtr hwnd, string pszRootPath, uint dwFlags);
+
+        private const uint SHERB_NOCONFIRMATION = 0x00000001;
+        private const uint SHERB_NOPROGRESSUI = 0x00000002;
+        private const uint SHERB_NOSOUND = 0x00000004;
+
+        public static string FormatSize(long bytes)
+        {
+            if (bytes >= 1073741824L) return (bytes / 1073741824.0).ToString("0.##") + " GB";
+            if (bytes >= 1048576L) return (bytes / 1048576.0).ToString("0.##") + " MB";
+            if (bytes >= 1024L) return (bytes / 1024.0).ToString("0.#") + " KB";
+            if (bytes <= 0) return "0 B";
+            return bytes + " B";
+        }
+
+        public static List<JunkCategory> BuildCategories()
+        {
+            List<JunkCategory> list = new List<JunkCategory>();
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+
+            // 1) 临时文件
+            JunkCategory temp = NewCat("temp", "临时文件", "系统与程序的临时文件夹（%TEMP%、Windows\\Temp），正在使用的文件会自动跳过", "安全");
+            AddDir(temp, Path.GetTempPath(), null, true);
+            if (win.Length > 0) AddDir(temp, Path.Combine(win, "Temp"), null, true);
+            if (local.Length > 0) AddDir(temp, Path.Combine(local, "Temp"), null, true);
+            list.Add(temp);
+
+            // 2) 浏览器缓存
+            JunkCategory browser = NewCat("browser", "浏览器缓存", "Edge / Chrome / Firefox 等浏览器的网页缓存、代码缓存与 GPU 缓存（不影响书签、密码、历史记录）", "安全");
+            string[] chromiumRoots = new string[]
+            {
+                Path.Combine(local, @"Microsoft\Edge\User Data"),
+                Path.Combine(local, @"Google\Chrome\User Data"),
+                Path.Combine(local, @"BraveSoftware\Brave-Browser\User Data"),
+                Path.Combine(local, @"Vivaldi\User Data"),
+                Path.Combine(local, @"Chromium\User Data"),
+                Path.Combine(local, @"360Chrome\Chrome\User Data"),
+                Path.Combine(local, @"Tencent\QQBrowser\User Data")
+            };
+            string[] profileCacheDirs = new string[]
+            {
+                "Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache",
+                "GrShaderCache", "ShaderCache", "Media Cache",
+                @"Service Worker\CacheStorage", @"Service Worker\ScriptCache"
+            };
+            foreach (string root in chromiumRoots)
+            {
+                if (!Directory.Exists(root)) continue;
+                string[] profiles;
+                try { profiles = Directory.GetDirectories(root); }
+                catch (Exception) { continue; }
+                foreach (string prof in profiles)
+                {
+                    string pname = Path.GetFileName(prof);
+                    bool isProfile = string.Equals(pname, "Default", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(pname, "Guest Profile", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(pname, "System Profile", StringComparison.OrdinalIgnoreCase)
+                        || pname.StartsWith("Profile", StringComparison.OrdinalIgnoreCase);
+                    if (!isProfile) continue;
+                    foreach (string cache in profileCacheDirs)
+                    {
+                        AddDir(browser, Path.Combine(prof, cache), null, true);
+                    }
+                }
+            }
+            string[] operaRoots = new string[]
+            {
+                Path.Combine(roaming, @"Opera Software\Opera Stable"),
+                Path.Combine(local, @"Opera Software\Opera Stable")
+            };
+            foreach (string opera in operaRoots)
+            {
+                AddDir(browser, Path.Combine(opera, "Cache"), null, true);
+                AddDir(browser, Path.Combine(opera, "System Cache"), null, true);
+            }
+            string[] firefoxRoots = new string[]
+            {
+                Path.Combine(local, @"Mozilla\Firefox\Profiles"),
+                Path.Combine(roaming, @"Mozilla\Firefox\Profiles")
+            };
+            foreach (string ffRoot in firefoxRoots)
+            {
+                if (!Directory.Exists(ffRoot)) continue;
+                string[] ffProfiles;
+                try { ffProfiles = Directory.GetDirectories(ffRoot); }
+                catch (Exception) { continue; }
+                foreach (string prof in ffProfiles)
+                {
+                    AddDir(browser, Path.Combine(prof, "cache2"), null, true);
+                    AddDir(browser, Path.Combine(prof, "startupCache"), null, true);
+                    AddDir(browser, Path.Combine(prof, "thumbnails"), null, true);
+                }
+            }
+            list.Add(browser);
+
+            // 3) 系统缩略图与着色器缓存
+            JunkCategory syscache = NewCat("syscache", "系统缩略图与着色器缓存", "资源管理器缩略图 / 图标缓存、DirectX、NVIDIA / AMD / Intel 着色器缓存，系统会自动重建", "安全");
+            if (local.Length > 0)
+            {
+                AddDir(syscache, Path.Combine(local, @"Microsoft\Windows\Explorer"), new string[] { "thumbcache_*.db", "iconcache_*.db" }, false);
+                AddDir(syscache, Path.Combine(local, "D3DSCache"), null, true);
+                AddDir(syscache, Path.Combine(local, @"NVIDIA\DXCache"), null, true);
+                AddDir(syscache, Path.Combine(local, @"NVIDIA\GLCache"), null, true);
+                AddDir(syscache, Path.Combine(local, @"NVIDIA Corporation\NV_Cache"), null, true);
+                AddDir(syscache, Path.Combine(local, @"AMD\DxCache"), null, true);
+                AddDir(syscache, Path.Combine(local, @"AMD\GLCache"), null, true);
+                AddDir(syscache, Path.Combine(local, @"Intel\ShaderCache"), null, true);
+            }
+            list.Add(syscache);
+
+            // 4) 错误报告与崩溃转储
+            JunkCategory errors = NewCat("errors", "错误报告与崩溃转储", "Windows 错误报告（WER）队列 / 归档与程序崩溃转储（*.dmp），不影响系统运行", "安全");
+            if (programData.Length > 0)
+            {
+                AddDir(errors, Path.Combine(programData, @"Microsoft\Windows\WER\ReportArchive"), null, true);
+                AddDir(errors, Path.Combine(programData, @"Microsoft\Windows\WER\ReportQueue"), null, true);
+                AddDir(errors, Path.Combine(programData, @"Microsoft\Windows\WER\Temp"), null, true);
+            }
+            if (local.Length > 0)
+            {
+                AddDir(errors, Path.Combine(local, @"Microsoft\Windows\WER\ReportArchive"), null, true);
+                AddDir(errors, Path.Combine(local, @"Microsoft\Windows\WER\ReportQueue"), null, true);
+                AddDir(errors, Path.Combine(local, @"Microsoft\Windows\WER\Temp"), null, true);
+                AddDir(errors, Path.Combine(local, "CrashDumps"), null, true);
+            }
+            list.Add(errors);
+
+            // 5) 开发工具缓存
+            JunkCategory dev = NewCat("dev", "开发工具缓存", "pip / uv / npm / Yarn / NuGet 下载缓存与 VS Code 缓存，可自动重新下载", "安全");
+            if (local.Length > 0)
+            {
+                AddDir(dev, Path.Combine(local, @"pip\cache"), null, true);
+                AddDir(dev, Path.Combine(local, @"uv\cache"), null, true);
+                AddDir(dev, Path.Combine(local, "npm-cache"), null, true);
+                AddDir(dev, Path.Combine(local, @"Yarn\Cache"), null, true);
+                AddDir(dev, Path.Combine(local, @"NuGet\v3-cache"), null, true);
+            }
+            if (roaming.Length > 0)
+            {
+                AddDir(dev, Path.Combine(roaming, "npm-cache"), null, true);
+                AddDir(dev, Path.Combine(roaming, @"Code\Cache"), null, true);
+                AddDir(dev, Path.Combine(roaming, @"Code\CachedData"), null, true);
+                AddDir(dev, Path.Combine(roaming, @"Code\Code Cache"), null, true);
+                AddDir(dev, Path.Combine(roaming, @"Code\GPUCache"), null, true);
+                AddDir(dev, Path.Combine(roaming, @"Code\CachedExtensionVSIXs"), null, true);
+            }
+            list.Add(dev);
+
+            // 6) 回收站（谨慎）
+            JunkCategory recycle = NewCat("recycle", "回收站", "清空回收站中的全部项目（清空后无法再通过回收站还原，请确认里面没有还要找回的文件）", "谨慎");
+            recycle.IsRecycleBin = true;
+            recycle.SelectedByDefault = false;
+            list.Add(recycle);
+
+            // 7) Windows 更新缓存与预读（谨慎）
+            JunkCategory winupdate = NewCat("winupdate", "Windows 更新缓存与预读", "Windows 更新已下载的安装包（SoftwareDistribution\\Download）与系统预读文件（Prefetch），下次更新会自动重新下载", "谨慎");
+            winupdate.SelectedByDefault = false;
+            if (win.Length > 0)
+            {
+                AddDir(winupdate, Path.Combine(win, @"SoftwareDistribution\Download"), null, true);
+                AddDir(winupdate, Path.Combine(win, "Prefetch"), new string[] { "*.pf" }, false);
+            }
+            list.Add(winupdate);
+
+            return list;
+        }
+
+        private static JunkCategory NewCat(string id, string name, string desc, string risk)
+        {
+            JunkCategory c = new JunkCategory();
+            c.Id = id;
+            c.Name = name;
+            c.Description = desc;
+            c.Risk = risk;
+            c.SelectedByDefault = risk == "安全";
+            return c;
+        }
+
+        private static void AddDir(JunkCategory cat, string path, string[] patterns, bool recursive)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            string full;
+            try
+            {
+                full = Path.GetFullPath(path).TrimEnd('\\');
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            if (full.Length < 4 || !Directory.Exists(full)) return;
+            foreach (JunkTarget existing in cat.Targets)
+            {
+                if (string.Equals(existing.Path, full, StringComparison.OrdinalIgnoreCase)
+                    && existing.Recursive == recursive
+                    && SamePatterns(existing.Patterns, patterns))
+                {
+                    return;
+                }
+            }
+            JunkTarget t = new JunkTarget();
+            t.Path = full;
+            t.Patterns = patterns;
+            t.Recursive = recursive;
+            cat.Targets.Add(t);
+        }
+
+        private static bool SamePatterns(string[] a, string[] b)
+        {
+            bool aEmpty = a == null || a.Length == 0;
+            bool bEmpty = b == null || b.Length == 0;
+            if (aEmpty && bEmpty) return true;
+            if (aEmpty || bEmpty) return false;
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (!string.Equals(a[i], b[i], StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
+
+        private static bool IsReparse(string dir)
+        {
+            try
+            {
+                return (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        private static bool IsSafeRoot(string path)
+        {
+            string full;
+            try
+            {
+                full = Path.GetFullPath(path).TrimEnd('\\');
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            if (full.Length < 4) return false;
+            string driveRoot;
+            try { driveRoot = Path.GetPathRoot(full); }
+            catch (Exception) { return false; }
+            if (string.IsNullOrEmpty(driveRoot)) return false;
+            if (string.Equals(full, driveRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return false;
+
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\');
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData).TrimEnd('\\');
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData).TrimEnd('\\');
+            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData).TrimEnd('\\');
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles).TrimEnd('\\');
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86).TrimEnd('\\');
+
+            if (win.Length > 0)
+            {
+                if (string.Equals(full, win, StringComparison.OrdinalIgnoreCase)) return false;
+                string[] deniedWin = new string[]
+                {
+                    win + "\\System32", win + "\\SysWOW64", win + "\\WinSxS", win + "\\Fonts",
+                    win + "\\Installer", win + "\\System32\\config", win + "\\System32\\drivers",
+                    win + "\\System32\\wbem", win + "\\Microsoft.NET", win + "\\Boot", win + "\\servicing"
+                };
+                foreach (string d in deniedWin)
+                {
+                    if (string.Equals(full, d, StringComparison.OrdinalIgnoreCase)) return false;
+                }
+            }
+            if (string.Equals(full, userProfile, StringComparison.OrdinalIgnoreCase)) return false;
+            if (local.Length > 0 && string.Equals(full, local, StringComparison.OrdinalIgnoreCase)) return false;
+            if (roaming.Length > 0 && string.Equals(full, roaming, StringComparison.OrdinalIgnoreCase)) return false;
+            if (programData.Length > 0 && string.Equals(full, programData, StringComparison.OrdinalIgnoreCase)) return false;
+            if (pf.Length > 0 && string.Equals(full, pf, StringComparison.OrdinalIgnoreCase)) return false;
+            if (pf86.Length > 0 && string.Equals(full, pf86, StringComparison.OrdinalIgnoreCase)) return false;
+
+            // 只允许位于用户目录、Windows 目录、ProgramData 之下的缓存目标
+            string[] allowParents = new string[] { userProfile, win, programData };
+            foreach (string parent in allowParents)
+            {
+                if (parent.Length >= 3 && full.StartsWith(parent + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool WildcardMatch(string name, string pattern)
+        {
+            int n = 0, p = 0, star = -1, mark = 0;
+            while (n < name.Length)
+            {
+                if (p < pattern.Length && (pattern[p] == '?' || char.ToLowerInvariant(pattern[p]) == char.ToLowerInvariant(name[n])))
+                {
+                    n++;
+                    p++;
+                }
+                else if (p < pattern.Length && pattern[p] == '*')
+                {
+                    star = p;
+                    p++;
+                    mark = n;
+                }
+                else if (star >= 0)
+                {
+                    p = star + 1;
+                    mark++;
+                    n = mark;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            while (p < pattern.Length && pattern[p] == '*') p++;
+            return p == pattern.Length;
+        }
+
+        private static bool MatchAny(string name, string[] patterns)
+        {
+            if (patterns == null || patterns.Length == 0) return true;
+            foreach (string pat in patterns)
+            {
+                if (WildcardMatch(name, pat)) return true;
+            }
+            return false;
+        }
+
+        // ----- 回收站 -----
+
+        private static void QueryRecycle(out long bytes, out long items)
+        {
+            bytes = 0;
+            items = 0;
+            try
+            {
+                DriveInfo[] drives = DriveInfo.GetDrives();
+                foreach (DriveInfo d in drives)
+                {
+                    try
+                    {
+                        if (d.DriveType != DriveType.Fixed || !d.IsReady) continue;
+                        SHQUERYRBINFO info = new SHQUERYRBINFO();
+                        info.cbSize = Marshal.SizeOf(typeof(SHQUERYRBINFO));
+                        if (SHQueryRecycleBin(d.RootDirectory.FullName, ref info) == 0)
+                        {
+                            bytes += info.i64Size;
+                            items += info.i64NumItems;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        // ----- 扫描 -----
+
+        public static void Scan(JunkCategory cat)
+        {
+            if (cat == null) return;
+            cat.Bytes = 0;
+            cat.Files = 0;
+            cat.Skipped = 0;
+            cat.Scanned = true;
+            if (cat.IsRecycleBin)
+            {
+                long b, n;
+                QueryRecycle(out b, out n);
+                cat.Bytes = b;
+                cat.Files = n > int.MaxValue ? int.MaxValue : (int)n;
+                return;
+            }
+            foreach (JunkTarget t in cat.Targets)
+            {
+                if (!Directory.Exists(t.Path)) continue;
+                if (!IsSafeRoot(t.Path))
+                {
+                    cat.Skipped++;
+                    continue;
+                }
+                ScanRoot(t.Path, t.Patterns, t.Recursive, cat);
+            }
+        }
+
+        private static void ScanRoot(string root, string[] patterns, bool recurse, JunkCategory cat)
+        {
+            try
+            {
+                FileInfo[] files = new DirectoryInfo(root).GetFiles();
+                foreach (FileInfo fi in files)
+                {
+                    if (!MatchAny(fi.Name, patterns)) continue;
+                    try
+                    {
+                        cat.Bytes += fi.Length;
+                        cat.Files++;
+                    }
+                    catch (Exception)
+                    {
+                        cat.Skipped++;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                cat.Skipped++;
+            }
+            if (!recurse) return;
+            string[] dirs;
+            try
+            {
+                dirs = Directory.GetDirectories(root);
+            }
+            catch (Exception)
+            {
+                cat.Skipped++;
+                return;
+            }
+            foreach (string dir in dirs)
+            {
+                if (IsReparse(dir))
+                {
+                    continue;
+                }
+                ScanRoot(dir, patterns, true, cat);
+            }
+        }
+
+        // ----- 清理 -----
+
+        public static JunkCleanResult Clean(JunkCategory cat)
+        {
+            JunkCleanResult res = new JunkCleanResult();
+            if (cat == null) return res;
+            if (cat.IsRecycleBin)
+            {
+                long beforeB, beforeN, afterB, afterN;
+                QueryRecycle(out beforeB, out beforeN);
+                try
+                {
+                    int hr = SHEmptyRecycleBin(IntPtr.Zero, null, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
+                    if (hr < 0)
+                    {
+                        res.SkippedFiles = beforeN > int.MaxValue ? int.MaxValue : (int)beforeN;
+                    }
+                }
+                catch (Exception)
+                {
+                    res.SkippedFiles = beforeN > int.MaxValue ? int.MaxValue : (int)beforeN;
+                }
+                QueryRecycle(out afterB, out afterN);
+                res.FreedBytes = Math.Max(0, beforeB - afterB);
+                long removed = Math.Max(0, beforeN - afterN);
+                res.RemovedFiles = removed > int.MaxValue ? int.MaxValue : (int)removed;
+                if (afterN > 0)
+                {
+                    int remain = afterN > int.MaxValue ? int.MaxValue : (int)afterN;
+                    if (res.SkippedFiles < remain) res.SkippedFiles = remain;
+                }
+                cat.Bytes = afterB;
+                cat.Files = afterN > int.MaxValue ? int.MaxValue : (int)afterN;
+                return res;
+            }
+            foreach (JunkTarget t in cat.Targets)
+            {
+                if (!Directory.Exists(t.Path)) continue;
+                if (!IsSafeRoot(t.Path))
+                {
+                    res.SkippedFiles++;
+                    continue;
+                }
+                CleanRoot(t.Path, t.Patterns, t.Recursive, res);
+            }
+            cat.Bytes = 0;
+            cat.Files = 0;
+            return res;
+        }
+
+        private static void TryDeleteFile(string path, JunkCleanResult res)
+        {
+            try
+            {
+                long len = 0;
+                try
+                {
+                    FileInfo fi = new FileInfo(path);
+                    if (fi.Exists) len = fi.Length;
+                }
+                catch (Exception)
+                {
+                }
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Delete(path);
+                res.FreedBytes += len;
+                res.RemovedFiles++;
+            }
+            catch (Exception)
+            {
+                res.SkippedFiles++;
+            }
+        }
+
+        private static void CleanRoot(string root, string[] patterns, bool recurse, JunkCleanResult res)
+        {
+            bool all = patterns == null || patterns.Length == 0;
+            try
+            {
+                string[] files = Directory.GetFiles(root);
+                foreach (string file in files)
+                {
+                    if (all || MatchAny(Path.GetFileName(file), patterns))
+                    {
+                        TryDeleteFile(file, res);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                res.SkippedFiles++;
+            }
+            if (!recurse) return;
+            string[] dirs;
+            try
+            {
+                dirs = Directory.GetDirectories(root);
+            }
+            catch (Exception)
+            {
+                res.SkippedFiles++;
+                return;
+            }
+            foreach (string dir in dirs)
+            {
+                if (IsReparse(dir)) continue;
+                CleanRoot(dir, patterns, true, res);
+                if (all)
+                {
+                    try
+                    {
+                        if (Directory.GetFileSystemEntries(dir).Length == 0)
+                        {
+                            Directory.Delete(dir, false);
+                            res.RemovedDirs++;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- 垃圾清理窗口 ----------
+
+    internal sealed class JunkCleanerForm : Form
+    {
+        private sealed class JunkRow
+        {
+            public JunkCategory Cat;
+            public Panel Box;
+            public ToggleCheck Check;
+            public Label Name;
+            public Label Desc;
+            public Label Size;
+            public Label Risk;
+        }
+
+        private readonly MainForm _main;
+        private readonly Panel _listHost = new Panel();
+        private readonly Label _summary = new Label();
+        private readonly Label _status = new Label();
+        private readonly FlatButton _rescan = new FlatButton("重新扫描", 104, 32);
+        private readonly FlatButton _clean = new FlatButton("清理选中", 112, 32);
+        private readonly FlatButton _ai = new FlatButton("AI 助手", 92, 32);
+        private readonly FlatButton _close = new FlatButton("关闭", 76, 32);
+        private readonly List<JunkRow> _rows = new List<JunkRow>();
+        private List<JunkCategory> _cats;
+        private bool _scanning;
+        private bool _cleaning;
+        private volatile bool _cancel;
+
+        public JunkCleanerForm(MainForm main)
+        {
+            _main = main;
+            Text = "垃圾清理 · 小轩清理大师";
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.Ui(9.5F);
+            ClientSize = new Size(Theme.S(860), Theme.S(680));
+            MinimumSize = new Size(Theme.S(700), Theme.S(480));
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            KeyPreview = true;
+
+            int cw = ClientSize.Width;
+
+            // 顶部标题栏
+            Panel top = new Panel();
+            top.Dock = DockStyle.Top;
+            top.Height = Theme.S(64);
+            top.Width = cw;
+            top.BackColor = Theme.Bg;
+            top.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, top.Height - 1, top.Width, top.Height - 1);
+                }
+            };
+            Label title = new Label();
+            title.Text = "垃圾清理 // JUNK CLEANER";
+            title.AutoSize = true;
+            title.Font = Theme.MonoBold(11F);
+            title.ForeColor = Theme.Cyan;
+            title.BackColor = Color.Transparent;
+            title.Location = new Point(Theme.S(18), Theme.S(9));
+            top.Controls.Add(title);
+            Label sub = new Label();
+            sub.Text = "自动扫描无用的临时文件、软件缓存、系统缓存与回收站垃圾 · 清理前弹窗确认，清理后不可恢复";
+            sub.AutoSize = false;
+            sub.AutoEllipsis = true;
+            sub.Font = Theme.Ui(9F);
+            sub.ForeColor = Theme.TextMuted;
+            sub.BackColor = Color.Transparent;
+            sub.Location = new Point(Theme.S(20), Theme.S(35));
+            sub.Size = new Size(cw - Theme.S(40), Theme.S(20));
+            sub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            top.Controls.Add(sub);
+
+            // 汇总条
+            Panel summaryBar = new Panel();
+            summaryBar.Dock = DockStyle.Top;
+            summaryBar.Height = Theme.S(40);
+            summaryBar.Width = cw;
+            summaryBar.BackColor = Theme.Panel;
+            summaryBar.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, summaryBar.Height - 1, summaryBar.Width, summaryBar.Height - 1);
+                }
+            };
+            _summary.AutoSize = false;
+            _summary.AutoEllipsis = true;
+            _summary.Font = Theme.UiBold(9.5F);
+            _summary.ForeColor = Theme.Text;
+            _summary.BackColor = Color.Transparent;
+            _summary.Location = new Point(Theme.S(18), Theme.S(10));
+            _summary.Size = new Size(cw - Theme.S(300), Theme.S(20));
+            _summary.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _summary.Text = "正在准备扫描…";
+            summaryBar.Controls.Add(_summary);
+            _status.AutoSize = false;
+            _status.AutoEllipsis = true;
+            _status.TextAlign = ContentAlignment.MiddleRight;
+            _status.Font = Theme.Ui(9F);
+            _status.ForeColor = Theme.Cyan;
+            _status.BackColor = Color.Transparent;
+            _status.Location = new Point(cw - Theme.S(18) - Theme.S(240), Theme.S(11));
+            _status.Size = new Size(Theme.S(240), Theme.S(20));
+            _status.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            summaryBar.Controls.Add(_status);
+
+            // 列表区
+            _listHost.Dock = DockStyle.Fill;
+            _listHost.BackColor = Theme.Bg;
+            _listHost.AutoScroll = true;
+            _listHost.Resize += delegate { LayoutRows(); };
+
+            // 底部按钮栏
+            Panel bottom = new Panel();
+            bottom.Dock = DockStyle.Bottom;
+            bottom.Height = Theme.S(64);
+            bottom.Width = cw;
+            bottom.BackColor = Theme.Bg;
+            bottom.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, 0, bottom.Width, 0);
+                }
+            };
+
+            int closeX = cw - Theme.S(16) - _close.Width;
+            int aiX = closeX - Theme.S(8) - _ai.Width;
+            int cleanX = aiX - Theme.S(8) - _clean.Width;
+            int scanX = cleanX - Theme.S(8) - _rescan.Width;
+            int btnY = Theme.S(16);
+
+            _close.Font = Theme.UiBold(9F);
+            _close.Location = new Point(closeX, btnY);
+            _close.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _close.Click += delegate { Close(); };
+            bottom.Controls.Add(_close);
+
+            _ai.Font = Theme.UiBold(9F);
+            _ai.SetColors(Theme.Panel, Theme.TabActive, Theme.AccentPressed, Theme.Cyan, Theme.Accent, true);
+            _ai.Location = new Point(aiX, btnY);
+            _ai.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _ai.Click += delegate { OpenAi(); };
+            bottom.Controls.Add(_ai);
+
+            _clean.Font = Theme.UiBold(9F);
+            _clean.SetColors(Theme.Danger, Theme.DangerHover, Theme.DangerPressed, Color.White, Theme.Danger, false);
+            _clean.Location = new Point(cleanX, btnY);
+            _clean.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _clean.Click += delegate { OnCleanClick(); };
+            bottom.Controls.Add(_clean);
+
+            _rescan.Font = Theme.UiBold(9F);
+            _rescan.Location = new Point(scanX, btnY);
+            _rescan.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _rescan.Click += delegate { StartScan(); };
+            bottom.Controls.Add(_rescan);
+
+            Label hint = new Label();
+            hint.Text = "安全项默认勾选；谨慎项需手动勾选 · 正在使用的文件会自动跳过";
+            hint.AutoSize = false;
+            hint.AutoEllipsis = true;
+            hint.Font = Theme.Ui(8.5F);
+            hint.ForeColor = Theme.TextFaint;
+            hint.BackColor = Color.Transparent;
+            hint.TextAlign = ContentAlignment.MiddleLeft;
+            hint.Location = new Point(Theme.S(18), btnY + Theme.S(4));
+            hint.Size = new Size(Math.Max(Theme.S(80), scanX - Theme.S(32)), Theme.S(24));
+            hint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            bottom.Controls.Add(hint);
+
+            Controls.Add(_listHost);
+            Controls.Add(bottom);
+            Controls.Add(summaryBar);
+            Controls.Add(top);
+
+            FormClosing += delegate { _cancel = true; };
+            Shown += delegate { StartScan(); };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Native.UseDarkTitleBar(Handle);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape && !_cleaning)
+            {
+                e.SuppressKeyPress = true;
+                Close();
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+
+        private void PaintRowBox(object sender, PaintEventArgs e)
+        {
+            Panel p = (Panel)sender;
+            using (Pen pen = new Pen(Theme.Border))
+            {
+                e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+            }
+            using (SolidBrush b = new SolidBrush(Theme.Cyan))
+            {
+                e.Graphics.FillRectangle(b, 0, 0, Math.Max(2, Theme.S(2)), p.Height);
+            }
+        }
+
+        private void BuildRows()
+        {
+            _listHost.SuspendLayout();
+            for (int i = _rows.Count - 1; i >= 0; i--)
+            {
+                try { _rows[i].Box.Dispose(); }
+                catch (Exception) { }
+            }
+            _rows.Clear();
+            _listHost.Controls.Clear();
+
+            int rowH = Theme.S(64);
+            int stride = Theme.S(70);
+            int y = Theme.S(6);
+            int rowW = Math.Max(Theme.S(420), _listHost.ClientSize.Width - Theme.S(32));
+            foreach (JunkCategory cat in _cats)
+            {
+                JunkRow row = new JunkRow();
+                row.Cat = cat;
+
+                Panel box = new Panel();
+                box.BackColor = Theme.Panel;
+                box.SetBounds(Theme.S(16), y, rowW, rowH);
+                box.Paint += PaintRowBox;
+                row.Box = box;
+
+                ToggleCheck chk = new ToggleCheck(string.Empty);
+                chk.SetBounds(Theme.S(12), Theme.S(17), Theme.S(46), Theme.S(30));
+                chk.Checked = cat.SelectedByDefault;
+                chk.Tag = cat;
+                chk.CheckedChanged += delegate { UpdateSummary(); };
+                row.Check = chk;
+
+                Label name = new Label();
+                name.Text = cat.Name;
+                name.AutoSize = true;
+                name.Font = Theme.UiBold(10.5F);
+                name.ForeColor = Theme.Text;
+                name.BackColor = Color.Transparent;
+                name.Location = new Point(Theme.S(64), Theme.S(10));
+                row.Name = name;
+
+                Label desc = new Label();
+                desc.Text = cat.Description;
+                desc.AutoSize = false;
+                desc.AutoEllipsis = true;
+                desc.Font = Theme.Ui(8.5F);
+                desc.ForeColor = Theme.TextMuted;
+                desc.BackColor = Color.Transparent;
+                desc.SetBounds(Theme.S(64), Theme.S(35), Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124)), Theme.S(20));
+                row.Desc = desc;
+
+                Label size = new Label();
+                size.Text = "扫描中…";
+                size.AutoSize = false;
+                size.AutoEllipsis = true;
+                size.TextAlign = ContentAlignment.MiddleRight;
+                size.Font = Theme.MonoBold(11F);
+                size.ForeColor = Theme.TextFaint;
+                size.BackColor = Color.Transparent;
+                size.SetBounds(rowW - Theme.S(112), Theme.S(9), Theme.S(96), Theme.S(24));
+                row.Size = size;
+
+                Label risk = new Label();
+                risk.Text = cat.Risk;
+                risk.AutoSize = false;
+                risk.TextAlign = ContentAlignment.MiddleRight;
+                risk.Font = Theme.UiBold(8.5F);
+                risk.ForeColor = cat.Risk == "安全" ? Theme.Green : Theme.Warning;
+                risk.BackColor = Color.Transparent;
+                risk.SetBounds(rowW - Theme.S(112), Theme.S(36), Theme.S(96), Theme.S(18));
+                row.Risk = risk;
+
+                EventHandler toggle = delegate
+                {
+                    if (_scanning || _cleaning) return;
+                    row.Check.Checked = !row.Check.Checked;
+                };
+                box.Click += toggle;
+                name.Click += toggle;
+                desc.Click += toggle;
+                size.Click += toggle;
+                risk.Click += toggle;
+
+                box.Controls.Add(chk);
+                box.Controls.Add(name);
+                box.Controls.Add(desc);
+                box.Controls.Add(size);
+                box.Controls.Add(risk);
+                _listHost.Controls.Add(box);
+
+                _rows.Add(row);
+                y += stride;
+            }
+            _listHost.AutoScrollMinSize = new Size(0, y + Theme.S(6));
+            _listHost.ResumeLayout();
+            LayoutRows();
+        }
+
+        private void LayoutRows()
+        {
+            if (_rows.Count == 0) return;
+            int w = _listHost.ClientSize.Width;
+            if (w <= Theme.S(100)) return;
+            int rowW = Math.Max(Theme.S(420), w - Theme.S(32));
+            foreach (JunkRow r in _rows)
+            {
+                r.Box.SetBounds(Theme.S(16), r.Box.Top, rowW, Theme.S(64));
+                r.Desc.SetBounds(Theme.S(64), Theme.S(35), Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124)), Theme.S(20));
+                r.Size.SetBounds(rowW - Theme.S(112), Theme.S(9), Theme.S(96), Theme.S(24));
+                r.Risk.SetBounds(rowW - Theme.S(112), Theme.S(36), Theme.S(96), Theme.S(18));
+            }
+        }
+
+        private void StartScan()
+        {
+            if (_scanning || _cleaning) return;
+            _scanning = true;
+            _cancel = false;
+            _cats = JunkCleaner.BuildCategories();
+            BuildRows();
+            _status.Text = "正在扫描…";
+            _status.ForeColor = Theme.Cyan;
+            UpdateSummary();
+            Task.Run(new Action(delegate
+            {
+                foreach (JunkCategory cat in _cats)
+                {
+                    if (_cancel) break;
+                    JunkCategory c = cat;
+                    try { JunkCleaner.Scan(c); }
+                    catch (Exception) { c.Scanned = true; }
+                    PostUpdate(c);
+                }
+                bool cancelled = _cancel;
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (IsDisposed) return;
+                        _scanning = false;
+                        if (!cancelled)
+                        {
+                            _status.Text = "扫描完成";
+                            _status.ForeColor = Theme.Green;
+                        }
+                        UpdateRowsAll();
+                        UpdateSummary();
+                    }));
+                }
+                catch (Exception)
+                {
+                }
+            }));
+        }
+
+        private void PostUpdate(JunkCategory c)
+        {
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(new Action<JunkCategory>(delegate(JunkCategory cat)
+                {
+                    if (IsDisposed) return;
+                    foreach (JunkRow r in _rows)
+                    {
+                        if (r.Cat == cat) UpdateRowUi(r);
+                    }
+                    UpdateSummary();
+                }), c);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void PostStatus(string text)
+        {
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke(new Action(delegate
+                {
+                    if (IsDisposed) return;
+                    _status.Text = text;
+                    _status.ForeColor = Theme.Cyan;
+                }));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void UpdateRowUi(JunkRow row)
+        {
+            if (row == null || row.Box.IsDisposed) return;
+            JunkCategory c = row.Cat;
+            if (!c.Scanned)
+            {
+                row.Size.Text = "扫描中…";
+                row.Size.ForeColor = Theme.TextFaint;
+                return;
+            }
+            row.Size.Text = JunkCleaner.FormatSize(c.Bytes);
+            row.Size.ForeColor = c.HasJunk ? Theme.Text : Theme.TextFaint;
+        }
+
+        private void UpdateRowsAll()
+        {
+            foreach (JunkRow r in _rows)
+            {
+                UpdateRowUi(r);
+            }
+        }
+
+        private int SelectedJunkCount()
+        {
+            int n = 0;
+            foreach (JunkRow r in _rows)
+            {
+                if (r.Check.Checked && r.Cat.HasJunk) n++;
+            }
+            return n;
+        }
+
+        private void UpdateSummary()
+        {
+            if (IsDisposed) return;
+            long avail = 0;
+            int availFiles = 0;
+            long sel = 0;
+            int selCount = 0;
+            int done = 0;
+            if (_rows.Count == 0 || _cats == null)
+            {
+                _summary.Text = "正在准备扫描…";
+                UpdateButtons();
+                return;
+            }
+            foreach (JunkRow r in _rows)
+            {
+                JunkCategory c = r.Cat;
+                if (c.Scanned) done++;
+                if (c.HasJunk)
+                {
+                    avail += c.Bytes;
+                    availFiles += c.Files;
+                    if (r.Check.Checked)
+                    {
+                        sel += c.Bytes;
+                        selCount++;
+                    }
+                }
+            }
+            if (done == 0)
+            {
+                _summary.Text = "正在扫描垃圾…";
+            }
+            else if (done < _rows.Count)
+            {
+                _summary.Text = "正在扫描 " + done + "/" + _rows.Count + " 类 · 已发现 " + JunkCleaner.FormatSize(avail)
+                    + " · 已选 " + selCount + " 类 " + JunkCleaner.FormatSize(sel);
+            }
+            else
+            {
+                _summary.Text = "发现可清理 " + JunkCleaner.FormatSize(avail) + "（" + availFiles + " 项） · 已选 "
+                    + selCount + " 类 " + JunkCleaner.FormatSize(sel);
+            }
+            UpdateButtons();
+        }
+
+        private void UpdateButtons()
+        {
+            bool busy = _scanning || _cleaning;
+            _rescan.Enabled = !busy;
+            _close.Enabled = !_cleaning;
+            _ai.Enabled = !busy;
+            _clean.Enabled = !busy && SelectedJunkCount() > 0;
+        }
+
+        private void OnCleanClick()
+        {
+            if (_scanning || _cleaning) return;
+            List<JunkRow> selected = new List<JunkRow>();
+            foreach (JunkRow r in _rows)
+            {
+                if (r.Check.Checked && r.Cat.HasJunk) selected.Add(r);
+            }
+            if (selected.Count == 0)
+            {
+                GeekDialog.Info(this, "没有可清理的项目", "请等待扫描完成，并勾选至少一个扫描出垃圾的类别。", false);
+                return;
+            }
+            long total = 0;
+            int totalFiles = 0;
+            bool hasCaution = false;
+            StringBuilder body = new StringBuilder();
+            body.AppendLine("即将清理以下垃圾（不进入回收站，清理后无法恢复）：");
+            body.AppendLine();
+            foreach (JunkRow r in selected)
+            {
+                JunkCategory c = r.Cat;
+                total += c.Bytes;
+                totalFiles += c.Files;
+                if (c.Risk != "安全") hasCaution = true;
+                body.AppendLine("  · [" + c.Risk + "] " + c.Name + " —— " + JunkCleaner.FormatSize(c.Bytes) + "（" + c.Files + " 项）");
+            }
+            body.AppendLine();
+            if (hasCaution)
+            {
+                body.AppendLine("注意：包含「谨慎」类别（回收站清空后无法还原；Windows 更新缓存删除后下次更新会自动重新下载）。");
+            }
+            body.AppendLine("正在被程序占用的文件会自动跳过；建议先关闭浏览器等正在缓存的应用。");
+            if (!GeekDialog.Confirm(this, "确认清理垃圾（" + JunkCleaner.FormatSize(total) + "）", body.ToString(), "允许清理", true))
+            {
+                return;
+            }
+            StartClean(selected);
+        }
+
+        private void StartClean(List<JunkRow> selected)
+        {
+            _cleaning = true;
+            _status.Text = "正在清理…";
+            _status.ForeColor = Theme.Cyan;
+            UpdateButtons();
+            Task.Run(new Action(delegate
+            {
+                JunkCleanResult total = new JunkCleanResult();
+                int catDone = 0;
+                foreach (JunkRow r in selected)
+                {
+                    JunkCategory c = r.Cat;
+                    PostStatus("正在清理：" + c.Name + " …");
+                    JunkCleanResult one;
+                    try { one = JunkCleaner.Clean(c); }
+                    catch (Exception)
+                    {
+                        one = new JunkCleanResult();
+                        one.SkippedFiles++;
+                    }
+                    total.Add(one);
+                    catDone++;
+                    PostStatus("正在清理：" + catDone + "/" + selected.Count + " 类已完成");
+                }
+                try
+                {
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (IsDisposed) return;
+                        _cleaning = false;
+                        UpdateSummary();
+                        UpdateButtons();
+                        StringBuilder sb = new StringBuilder();
+                        sb.AppendLine("已释放空间：" + JunkCleaner.FormatSize(total.FreedBytes));
+                        sb.AppendLine("删除项目：" + total.RemovedFiles + " 项"
+                            + (total.RemovedDirs > 0 ? "，移除空文件夹：" + total.RemovedDirs + " 个" : string.Empty));
+                        if (total.SkippedFiles > 0)
+                        {
+                            sb.AppendLine("跳过（正在使用或无权限）：" + total.SkippedFiles + " 项");
+                        }
+                        sb.AppendLine();
+                        sb.AppendLine("窗口会自动重新扫描，查看剩余可清理项。");
+                        GeekDialog.Info(this, "清理完成", sb.ToString(), false);
+                        if (!IsDisposed) StartScan();
+                    }));
+                }
+                catch (Exception)
+                {
+                }
+            }));
+        }
+
+        private void OpenAi()
+        {
+            if (_scanning || _cleaning) return;
+            using (AgentForm form = new AgentForm(_main, null, "扫描一下电脑里的垃圾缓存，告诉我有哪些可以安全清理；安全的类别直接帮我清理掉，谨慎的要先问我。"))
+            {
+                form.ShowDialog(this);
+            }
+        }
+    }
+
     // ---------- Agent 工具集（本地执行；删除类工具必须经用户弹窗确认） ----------
 
     internal delegate bool AgentConfirmHandler(string title, string body, string okText);
@@ -1873,6 +3108,12 @@ namespace XiaoXuanCleaner
             list.Add(Spec("find_registry",
                 "按关键词搜索注册表：卸载登记项（DisplayName）与 SOFTWARE 下同名一级子键。",
                 "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\"]}"));
+            list.Add(Spec("scan_junk",
+                "扫描电脑中的系统垃圾与软件缓存（临时文件、浏览器缓存、系统缩略图/着色器缓存、错误报告、开发工具缓存、回收站、Windows 更新缓存），按类别返回 id、名称、风险等级（安全/谨慎）、可清理大小与项目数。只读，不会删除任何内容。",
+                "{\"type\":\"object\",\"properties\":{},\"required\":[]}"));
+            list.Add(Spec("clean_junk",
+                "清理扫描出的系统垃圾与缓存（不进入回收站，不可恢复）。categories 填 'safe'（只清理全部安全类别，推荐）、'all'（含谨慎类别）或 scan_junk 返回的类别 id（逗号分隔，如 temp,browser）。执行前会弹窗汇总各类别大小让用户确认。",
+                "{\"type\":\"object\",\"properties\":{\"categories\":{\"type\":\"string\",\"description\":\"'safe' | 'all' | 逗号分隔的类别 id\"},\"reason\":{\"type\":\"string\",\"description\":\"清理理由（显示在确认弹窗里）\"}},\"required\":[\"categories\"]}"));
             list.Add(Spec("delete_path",
                 "删除一个文件或文件夹（不可恢复）。只有确认属于待清理软件残留时才调用；执行前会弹窗让用户确认。",
                 "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\",\"description\":\"删除理由（显示在确认弹窗里）\"}},\"required\":[\"path\",\"reason\"]}"));
@@ -1912,6 +3153,8 @@ namespace XiaoXuanCleaner
                 case "read_text_file": return DoReadText(args);
                 case "registry_query": return DoRegistryQuery(args);
                 case "find_registry": return DoFindRegistry(args);
+                case "scan_junk": return DoScanJunk(args, ctx);
+                case "clean_junk": return DoCleanJunk(args, ctx);
                 case "delete_path": return DoDeletePath(args, ctx);
                 case "delete_registry_key": return DoDeleteRegKey(args, ctx);
                 case "delete_registry_value": return DoDeleteRegValue(args, ctx);
@@ -2526,6 +3769,167 @@ namespace XiaoXuanCleaner
                 || up == "SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\UNINSTALL";
         }
 
+        // ----- 垃圾 / 缓存清理工具 -----
+
+        private static string JoinIds(List<JunkCategory> cats)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (JunkCategory c in cats)
+            {
+                if (sb.Length > 0) sb.Append(", ");
+                sb.Append(c.Id);
+            }
+            return sb.ToString();
+        }
+
+        private static string JoinNames(List<JunkCategory> cats)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (JunkCategory c in cats)
+            {
+                if (sb.Length > 0) sb.Append("、");
+                sb.Append(c.Name);
+            }
+            return sb.ToString();
+        }
+
+        private static string DoScanJunk(Dictionary<string, object> args, AgentContext ctx)
+        {
+            List<JunkCategory> cats = JunkCleaner.BuildCategories();
+            long total = 0;
+            int totalFiles = 0;
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("垃圾扫描结果：");
+            foreach (JunkCategory c in cats)
+            {
+                try { JunkCleaner.Scan(c); }
+                catch (Exception) { c.Scanned = true; }
+                total += c.Bytes;
+                totalFiles += c.Files;
+                sb.Append("  [").Append(c.Id).Append("] ").Append(c.Name)
+                  .Append("（").Append(c.Risk).Append("）：")
+                  .Append(JunkCleaner.FormatSize(c.Bytes)).Append("，").Append(c.Files).Append(" 项 —— ")
+                  .AppendLine(c.Description);
+            }
+            sb.AppendLine();
+            sb.AppendLine("合计可清理 " + JunkCleaner.FormatSize(total) + "（" + totalFiles + " 项）。");
+            sb.AppendLine("清理请调用 clean_junk：categories 填 'safe' 只清安全类别（推荐），'all' 含谨慎类别，或填上面的类别 id（逗号分隔）。");
+            return sb.ToString();
+        }
+
+        private static string DoCleanJunk(Dictionary<string, object> args, AgentContext ctx)
+        {
+            string spec = Arg(args, "categories").ToLowerInvariant();
+            string reason = Arg(args, "reason");
+            if (spec.Length == 0)
+            {
+                return "缺少参数 categories（可用 safe / all / 类别 id 逗号分隔）。";
+            }
+            List<JunkCategory> all = JunkCleaner.BuildCategories();
+            List<JunkCategory> picked = new List<JunkCategory>();
+            if (spec == "safe" || spec == "all")
+            {
+                foreach (JunkCategory c in all)
+                {
+                    if (spec == "all" || c.Risk == "安全") picked.Add(c);
+                }
+            }
+            else
+            {
+                string[] parts = spec.Split(new char[] { ',', '，', ';', ' ', '、' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (string raw in parts)
+                {
+                    string id = raw.Trim();
+                    if (id.Length == 0) continue;
+                    JunkCategory match = null;
+                    foreach (JunkCategory c in all)
+                    {
+                        if (string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(c.Name, id, StringComparison.OrdinalIgnoreCase)
+                            || c.Name.IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            match = c;
+                            break;
+                        }
+                    }
+                    if (match == null)
+                    {
+                        return "未知的垃圾类别：" + id + "。可用类别：" + JoinIds(all) + "（或 safe / all）。";
+                    }
+                    if (!picked.Contains(match)) picked.Add(match);
+                }
+            }
+            if (picked.Count == 0)
+            {
+                return "没有匹配到可清理的类别。可用类别：" + JoinIds(all);
+            }
+            foreach (JunkCategory c in picked)
+            {
+                try { JunkCleaner.Scan(c); }
+                catch (Exception) { c.Scanned = true; }
+            }
+            List<JunkCategory> targets = new List<JunkCategory>();
+            long total = 0;
+            int files = 0;
+            bool caution = false;
+            foreach (JunkCategory c in picked)
+            {
+                if (!c.HasJunk) continue;
+                targets.Add(c);
+                total += c.Bytes;
+                files += c.Files;
+                if (c.Risk != "安全") caution = true;
+            }
+            if (targets.Count == 0)
+            {
+                return "这些类别当前没有可清理的垃圾（0 项）。";
+            }
+            if (ctx == null || ctx.Confirm == null)
+            {
+                return "未提供确认界面，已取消清理。";
+            }
+            StringBuilder body = new StringBuilder();
+            body.AppendLine("AI Agent 请求清理系统垃圾与软件缓存（不进入回收站，清理后无法恢复）：");
+            body.AppendLine();
+            foreach (JunkCategory c in targets)
+            {
+                body.AppendLine("  · [" + c.Risk + "] " + c.Name + " —— " + JunkCleaner.FormatSize(c.Bytes) + "（" + c.Files + " 项）");
+            }
+            body.AppendLine();
+            body.AppendLine("理由：" + (reason.Length > 0 ? reason : "清理无用的缓存与临时文件"));
+            if (caution)
+            {
+                body.AppendLine("注意：包含「谨慎」类别，请确认回收站 / Windows 更新缓存中可以清除。");
+            }
+            body.AppendLine("正在被占用的文件会被自动跳过。");
+            if (!ctx.Confirm("AI Agent · 清理垃圾确认", body.ToString(), "允许清理"))
+            {
+                return "用户拒绝清理垃圾：" + JoinNames(targets);
+            }
+            StringBuilder sb = new StringBuilder();
+            long freed = 0;
+            int removed = 0;
+            int skipped = 0;
+            foreach (JunkCategory c in targets)
+            {
+                JunkCleanResult r;
+                try { r = JunkCleaner.Clean(c); }
+                catch (Exception)
+                {
+                    r = new JunkCleanResult();
+                    r.SkippedFiles++;
+                }
+                freed += r.FreedBytes;
+                removed += r.RemovedFiles;
+                skipped += r.SkippedFiles;
+                sb.AppendLine("  · " + c.Name + "：释放 " + JunkCleaner.FormatSize(r.FreedBytes) + "，删除 " + r.RemovedFiles + " 项"
+                    + (r.SkippedFiles > 0 ? "，跳过 " + r.SkippedFiles + " 项" : string.Empty));
+            }
+            sb.Insert(0, "清理完成：共释放 " + JunkCleaner.FormatSize(freed) + "（删除 " + removed + " 项"
+                + (skipped > 0 ? "，跳过 " + skipped + " 项（使用中 / 无权限）" : string.Empty) + "）\n");
+            return sb.ToString();
+        }
+
         // ----- 高危工具：删除前必须经过弹窗确认 -----
 
         private static string DoDeletePath(Dictionary<string, object> args, AgentContext ctx)
@@ -2735,7 +4139,7 @@ namespace XiaoXuanCleaner
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("你是小轩清理大师（一款 Windows 应用卸载与清理工具）内置的 AI Agent 清理助手，运行在用户的 Windows 电脑上。");
-            sb.AppendLine("你可以调用本地工具读取已安装应用、扫描残留、浏览文件与注册表，并在用户确认后删除残留文件 / 注册表项。");
+            sb.AppendLine("你可以调用本地工具读取已安装应用、扫描残留、扫描并清理系统垃圾缓存（scan_junk / clean_junk）、浏览文件与注册表，并在用户确认后删除残留文件 / 注册表项或清理垃圾。");
             sb.AppendLine();
             sb.AppendLine("工作原则：");
             sb.AppendLine("1. 先用工具调查再下结论：list_installed_apps 找应用 → scan_leftovers 看启发式扫描结果 → 对可疑路径用 list_folder / get_path_info / read_text_file / registry_query 确认。");
@@ -2745,6 +4149,7 @@ namespace XiaoXuanCleaner
             sb.AppendLine("5. 修改注册表只允许 SOFTWARE 下的软件专属键、卸载登记项（...\\CurrentVersion\\Uninstall\\<项>）或开机启动项（...\\CurrentVersion\\Run 下的值）。");
             sb.AppendLine("6. 回复用简洁中文，用短列表列出：发现了什么、做了什么、结果、建议下一步。不要编造工具没返回的信息。");
             sb.AppendLine("7. 一次可以调用多个工具；不需要工具时直接回答。");
+            sb.AppendLine("8. 用户要清理电脑垃圾 / 缓存 / 释放空间时：先用 scan_junk 查看各类别的大小与风险（安全 / 谨慎）；用户同意清理后调用 clean_junk，一般用 categories=\"safe\"（只清安全类别），只有当用户明确同意清理回收站或 Windows 更新缓存时才用 \"all\" 或对应类别 id；reason 用一句中文说清要清理哪些类别。普通缓存目录不要用 delete_path 逐个删，统一走 clean_junk（它会按类别清理并在执行前弹窗汇总确认）。");
             if (_focusApp != null)
             {
                 sb.AppendLine();
@@ -3149,12 +4554,18 @@ namespace XiaoXuanCleaner
         private readonly FlatButton _clearBtn = new FlatButton("清空", 72, 30);
         private readonly FlatButton _sendBtn = new FlatButton("发送", 84, 34);
         private readonly FlatButton _stopBtn = new FlatButton("停止", 72, 34);
+        private readonly string _initialPrompt;
         private bool _running;
 
-        public AgentForm(MainForm main, AppEntry focusApp)
+        public AgentForm(MainForm main, AppEntry focusApp) : this(main, focusApp, null)
+        {
+        }
+
+        public AgentForm(MainForm main, AppEntry focusApp, string initialPrompt)
         {
             _main = main;
             _focusApp = focusApp;
+            _initialPrompt = initialPrompt;
             _cfg = AiConfig.Load();
             _runner = new AgentRunner(_cfg, main, focusApp, ConfirmOnUi);
             _runner.Log = delegate(string text, Color color) { AppendLog(text, color); };
@@ -3311,10 +4722,18 @@ namespace XiaoXuanCleaner
                 UpdateModelInfo();
                 UpdateButtons();
                 AppendWelcome();
+                if (!string.IsNullOrEmpty(_initialPrompt))
+                {
+                    _input.Text = _initialPrompt;
+                }
                 if (!_cfg.IsConfigured)
                 {
                     AppendLog("\n[!] 尚未配置 AI API，先打开设置窗口。\n", Theme.Warning);
                     BeginInvoke(new Action(delegate { OpenSettings(); }));
+                }
+                else if (!string.IsNullOrEmpty(_initialPrompt))
+                {
+                    BeginInvoke(new Action(delegate { SendCurrent(); }));
                 }
                 _input.Focus();
             };
@@ -3368,7 +4787,7 @@ namespace XiaoXuanCleaner
         private void AppendWelcome()
         {
             AppendLog("欢迎使用 AI Agent 清理助手。\n", Theme.Text);
-            AppendLog("我可以调用本地工具：列出已安装应用、扫描残留、浏览文件夹、查看/搜索注册表、读取文本文件；删除任何文件或注册表项之前都会弹窗让你确认。\n\n", Theme.TextMuted);
+            AppendLog("我可以调用本地工具：列出已安装应用、扫描残留、扫描并清理系统垃圾缓存、浏览文件夹、查看/搜索注册表、读取文本文件；删除文件、注册表项或清理垃圾之前都会弹窗让你确认。\n\n", Theme.TextMuted);
             if (_focusApp != null && _focusApp.Kind == "桌面")
             {
                 AppendLog("当前焦点应用（列表中选中行）：" + _focusApp.Name + "\n", Theme.Cyan);
@@ -3378,11 +4797,11 @@ namespace XiaoXuanCleaner
             {
                 AppendLog("当前焦点应用（列表中选中行）：" + _focusApp.Name + "（" + _focusApp.Kind + "，非桌面程序，一般没有传统残留）\n\n", Theme.Cyan);
             }
-            AppendLog("出示例子：\n", Theme.TextMuted);
+            AppendLog("示例：\n", Theme.TextMuted);
+            AppendLog("  · 扫描一下电脑里的垃圾和缓存，安全的直接帮我清掉\n", Theme.TextMuted);
             AppendLog("  · 列出已安装的桌面程序，帮我找找占空间大的\n", Theme.TextMuted);
             AppendLog("  · 检查 C:\\Users\\Public\\Documents 下有没有某个软件留下的配置文件夹\n", Theme.TextMuted);
-            AppendLog("  · 查一下 HKCU\\Software 下有没有某软件的设置键\n", Theme.TextMuted);
-            AppendLog("  · 帮我清理刚扫描出的残留（每次删除都会弹窗确认，可以拒绝）\n\n", Theme.TextMuted);
+            AppendLog("  · 帮我清理刚扫描出的残留（每次删除 / 清理都会弹窗确认，可以拒绝）\n\n", Theme.TextMuted);
         }
 
         private void ClearChat()
@@ -3595,7 +5014,7 @@ namespace XiaoXuanCleaner
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "v2.4";
+        private const string AppVersion = "v2.5";
 
         private readonly List<AppEntry> _all = new List<AppEntry>();
         private readonly Timer _searchTimer = new Timer();
@@ -3644,6 +5063,7 @@ namespace XiaoXuanCleaner
         private readonly ToggleCheck _provisioned = new ToggleCheck("移除预装包");
         private readonly FlatButton _refresh = new FlatButton("刷新", 76, 30);
         private readonly FlatButton _forceDelete = new FlatButton("强制删除", 104, 30);
+        private readonly FlatButton _junkButton = new FlatButton("垃圾清理", 96, 30);
         private readonly FlatButton _aiButton = new FlatButton("AI 助手", 96, 30);
         private readonly FlatButton _uninstall = new FlatButton("卸载选中", 132, 30);
         private readonly DoubleBufferedPanel _card = new DoubleBufferedPanel();
@@ -3918,6 +5338,12 @@ namespace XiaoXuanCleaner
             _aiButton.Click += delegate { OpenAgentDialog(); };
             _tip.SetToolTip(_aiButton, "打开 AI Agent 智能清理助手（可配置大模型 API，自动调用本地工具检查 / 清理，删除前会弹窗确认）");
             _header.Controls.Add(_aiButton);
+
+            _junkButton.Font = Theme.UiBold(9.5F);
+            _junkButton.SetColors(Theme.Panel, Theme.PanelHover, Theme.Border, Theme.Green, Theme.GreenDim, true);
+            _junkButton.Click += delegate { OpenJunkCleanerDialog(); };
+            _tip.SetToolTip(_junkButton, "垃圾清理：扫描并清理临时文件、浏览器缓存、系统缩略图 / 着色器缓存、错误报告、开发工具缓存、回收站与 Windows 更新缓存（清理前弹窗确认）");
+            _header.Controls.Add(_junkButton);
 
             _header.Controls.Add(_searchBox);
             _root.Controls.Add(_header, 0, 0);
@@ -4442,8 +5868,9 @@ namespace XiaoXuanCleaner
                 new Rectangle(badge.X + Theme.S(10) + dot + Theme.S(6), badge.Y, badgeSize.Width + Theme.S(2), chipH), badgeColor,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
-            TextRenderer.DrawText(g, "小轩清理大师 · 批量卸载桌面程序与 Microsoft Store 应用、清扫残留", _subFont,
-                new Rectangle(titleX, Theme.S(44), Math.Max(0, w - titleX - _searchBox.Width - Theme.S(48)), Theme.S(22)), Theme.TextMuted,
+            int subtitleRight = _searchBox.Left - _aiButton.Width - _junkButton.Width - Theme.S(60);
+            TextRenderer.DrawText(g, "小轩清理大师 · 批量卸载桌面程序与 Store 应用、清扫残留、垃圾缓存清理", _subFont,
+                new Rectangle(titleX, Theme.S(44), Math.Max(0, subtitleRight - titleX), Theme.S(22)), Theme.TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
 
             // 底部：细分隔线 + 高亮渐变线（透明蓝 -> 蓝 -> 青）
@@ -4733,7 +6160,9 @@ namespace XiaoXuanCleaner
             int top = Math.Max(0, (_header.Height - _searchBox.Height) / 2);
             int searchLeft = Math.Max(edge, left);
             _searchBox.Location = new Point(searchLeft, top);
-            _aiButton.Location = new Point(Math.Max(edge, searchLeft - _aiButton.Width - Theme.S(10)), Math.Max(0, (_header.Height - _aiButton.Height) / 2));
+            int aiLeft = Math.Max(edge, searchLeft - _aiButton.Width - Theme.S(10));
+            _aiButton.Location = new Point(aiLeft, Math.Max(0, (_header.Height - _aiButton.Height) / 2));
+            _junkButton.Location = new Point(Math.Max(edge, aiLeft - _junkButton.Width - Theme.S(8)), Math.Max(0, (_header.Height - _junkButton.Height) / 2));
         }
 
         private void LayoutSearchBox()
@@ -5152,6 +6581,7 @@ namespace XiaoXuanCleaner
 
             _refresh.Enabled = !locked;
             _aiButton.Enabled = !_busy && !_scanning;
+            _junkButton.Enabled = !_busy && !_scanning;
             _selectAll.Enabled = !locked;
             _clearSelection.Enabled = !locked;
             _filterAll.Enabled = !_busy && !_scanning;
@@ -5467,7 +6897,19 @@ namespace XiaoXuanCleaner
             LoadApps();
         }
 
-        // ---------- AI Agent 清理助手 ----------
+        // ---------- 垃圾清理 / AI Agent 清理助手 ----------
+
+        private void OpenJunkCleanerDialog()
+        {
+            if (_busy || _scanning)
+            {
+                return;
+            }
+            using (JunkCleanerForm form = new JunkCleanerForm(this))
+            {
+                form.ShowDialog(this);
+            }
+        }
 
         private void OpenAgentDialog()
         {
