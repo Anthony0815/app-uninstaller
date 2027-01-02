@@ -3716,6 +3716,20 @@ namespace XiaoXuanCleaner
 
         private static Icon BuildIcon()
         {
+            try
+            {
+                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ico"))
+                {
+                    if (stream != null)
+                    {
+                        return new Icon(stream);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
             int size = 32;
             using (Bitmap bmp = new Bitmap(size, size))
             {

@@ -97,3 +97,5 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /
 | `小轩清理大师.cs` | 完整源码（单文件） |
 | `README.txt` | 纯文本版说明（随附 exe 分发） |
 | `screenshot.png` | 界面截图 |
+| `icon.png` | 应用头像 / 图标（1024×1024 透明底 PNG） |
+| `app.ico` | 多尺寸图标（16–256px，已嵌入 exe 作为程序图标） |
