@@ -1844,6 +1844,15 @@ namespace XiaoXuanCleaner
         public string Path;
         public string[] Patterns;
         public bool Recursive;
+        public long MinBytes;
+        public bool SmartExe;
+    }
+
+    internal sealed class JunkFileSample
+    {
+        public string Name;
+        public string FullPath;
+        public long Bytes;
     }
 
     internal sealed class JunkCategory
@@ -1854,10 +1863,13 @@ namespace XiaoXuanCleaner
         public string Risk;
         public bool IsRecycleBin;
         public bool SelectedByDefault;
+        public bool CollectSamples;
         public long Bytes;
         public int Files;
         public int Skipped;
         public bool Scanned;
+        public string Detected = string.Empty;
+        public readonly List<JunkFileSample> Samples = new List<JunkFileSample>();
         public readonly List<JunkTarget> Targets = new List<JunkTarget>();
 
         public bool HasJunk
@@ -2048,13 +2060,42 @@ namespace XiaoXuanCleaner
             }
             list.Add(dev);
 
-            // 6) 回收站（谨慎）
+            // 6) 下载的安装包与大文件（谨慎，自动识别下载的软件 / 游戏 / 视频客户端安装包与压缩包、大文件）
+            JunkCategory downloads = NewCat("downloads", "下载的安装包与大文件",
+                "下载文件夹中下载的软件安装包与压缩包（游戏、腾讯视频、优酷等安装程序）、超过 50 MB 的大文件，以及桌面上的安装程序；装完或看完后通常可以删除",
+                "谨慎");
+            downloads.SelectedByDefault = false;
+            downloads.CollectSamples = true;
+            string[] dlPatterns = new string[]
+            {
+                "*.exe", "*.msi", "*.msix", "*.msixbundle", "*.appx", "*.appxbundle",
+                "*.apk", "*.xapk", "*.apks", "*.iso", "*.zip", "*.rar", "*.7z"
+            };
+            string downloadsDir = GetDownloadsDir();
+            AddDir(downloads, downloadsDir, dlPatterns, true, 50L * 1024 * 1024);
+            JunkTarget dlTarget = null;
+            foreach (JunkTarget jt in downloads.Targets)
+            {
+                if (string.Equals(jt.Path, downloadsDir, StringComparison.OrdinalIgnoreCase) || jt.Recursive) dlTarget = jt;
+            }
+            if (dlTarget != null) dlTarget.SmartExe = true;
+            string[] desktopPatterns = new string[]
+            {
+                "*安装*.exe", "*安装*.msi", "*安装包*.exe", "*安装程序*.exe", "*安装*.zip", "*安装*.rar", "*安装*.7z",
+                "*setup*.exe", "*setup*.msi", "*installer*.exe", "*_setup.exe", "*setup_*.exe",
+                "*腾讯视频*.exe", "*优酷*.exe", "*youku*.exe", "*爱奇艺*.exe", "*iqiyi*.exe",
+                "*steam*.exe", "*wegame*.exe", "*迅雷*.exe", "*thunder*.exe"
+            };
+            AddDir(downloads, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), desktopPatterns, false, 0);
+            list.Add(downloads);
+
+            // 7) 回收站（谨慎）
             JunkCategory recycle = NewCat("recycle", "回收站", "清空回收站中的全部项目（清空后无法再通过回收站还原，请确认里面没有还要找回的文件）", "谨慎");
             recycle.IsRecycleBin = true;
             recycle.SelectedByDefault = false;
             list.Add(recycle);
 
-            // 7) Windows 更新缓存与预读（谨慎）
+            // 8) Windows 更新缓存与预读（谨慎）
             JunkCategory winupdate = NewCat("winupdate", "Windows 更新缓存与预读", "Windows 更新已下载的安装包（SoftwareDistribution\\Download）与系统预读文件（Prefetch），下次更新会自动重新下载", "谨慎");
             winupdate.SelectedByDefault = false;
             if (win.Length > 0)
@@ -2078,7 +2119,35 @@ namespace XiaoXuanCleaner
             return c;
         }
 
+        private static string GetDownloadsDir()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"))
+                {
+                    if (k != null)
+                    {
+                        string raw = k.GetValue("{374DE290-123F-4565-9164-39C4925E467B}") as string;
+                        if (!string.IsNullOrEmpty(raw))
+                        {
+                            string expanded = Environment.ExpandEnvironmentVariables(raw);
+                            if (expanded.Length >= 4 && Directory.Exists(expanded)) return expanded;
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        }
+
         private static void AddDir(JunkCategory cat, string path, string[] patterns, bool recursive)
+        {
+            AddDir(cat, path, patterns, recursive, 0);
+        }
+
+        private static void AddDir(JunkCategory cat, string path, string[] patterns, bool recursive, long minBytes)
         {
             if (string.IsNullOrEmpty(path)) return;
             string full;
@@ -2095,6 +2164,7 @@ namespace XiaoXuanCleaner
             {
                 if (string.Equals(existing.Path, full, StringComparison.OrdinalIgnoreCase)
                     && existing.Recursive == recursive
+                    && existing.MinBytes == minBytes
                     && SamePatterns(existing.Patterns, patterns))
                 {
                     return;
@@ -2104,6 +2174,7 @@ namespace XiaoXuanCleaner
             t.Path = full;
             t.Patterns = patterns;
             t.Recursive = recursive;
+            t.MinBytes = minBytes;
             cat.Targets.Add(t);
         }
 
@@ -2189,6 +2260,14 @@ namespace XiaoXuanCleaner
                     return true;
                 }
             }
+            // 下载文件夹可能被重定向到其他盘（如 D:\Users\xx\Downloads），单独放行
+            string downloads = GetDownloadsDir().TrimEnd('\\');
+            if (downloads.Length >= 4
+                && (string.Equals(full, downloads, StringComparison.OrdinalIgnoreCase)
+                    || full.StartsWith(downloads + "\\", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
             return false;
         }
 
@@ -2233,6 +2312,72 @@ namespace XiaoXuanCleaner
             return false;
         }
 
+        private static bool IsExeName(string name)
+        {
+            return name != null && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsInstallerLikeName(string name)
+        {
+            string lower = (name ?? string.Empty).ToLowerInvariant();
+            string[] keys = new string[]
+            {
+                "install", "setup", "安装", "腾讯视频", "优酷", "youku", "爱奇艺", "iqiyi", "tencent",
+                "steam", "wegame", "epicgames", "launcher", "启动器", "游戏", "game", "驱动", "driver", "客户端"
+            };
+            foreach (string k in keys)
+            {
+                if (lower.IndexOf(k, StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
+        }
+
+        private static bool MatchesFile(string name, long length, JunkTarget t, bool topLevel)
+        {
+            if (t.SmartExe && IsExeName(name))
+            {
+                if (IsInstallerLikeName(name)) return true;
+                if (topLevel && length >= 10L * 1024 * 1024) return true;
+                if (length >= 100L * 1024 * 1024) return true;
+                return false;
+            }
+            bool hasPatterns = t.Patterns != null && t.Patterns.Length > 0;
+            if (!hasPatterns && t.MinBytes <= 0) return true;
+            if (hasPatterns && MatchAny(name, t.Patterns)) return true;
+            if (t.MinBytes > 0 && length >= t.MinBytes) return true;
+            return false;
+        }
+
+        private static void FinalizeDetected(JunkCategory cat)
+        {
+            cat.Detected = string.Empty;
+            if (!cat.CollectSamples || cat.Samples.Count == 0) return;
+            cat.Samples.Sort(delegate(JunkFileSample a, JunkFileSample b) { return b.Bytes.CompareTo(a.Bytes); });
+            if (cat.Samples.Count > 80)
+            {
+                cat.Samples.RemoveRange(80, cat.Samples.Count - 80);
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.Append("检测到 ").Append(cat.Files).Append(" 个文件：");
+            int n = Math.Min(3, cat.Samples.Count);
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0) sb.Append("、");
+                sb.Append(cat.Samples[i].Name).Append("（").Append(FormatSize(cat.Samples[i].Bytes)).Append("）");
+            }
+            if (cat.Files > n) sb.Append(" 等");
+            cat.Detected = sb.ToString();
+        }
+
+        public static List<JunkFileSample> TopSamples(JunkCategory cat, int max)
+        {
+            List<JunkFileSample> list = new List<JunkFileSample>();
+            if (cat == null || max <= 0) return list;
+            int n = Math.Min(max, cat.Samples.Count);
+            for (int i = 0; i < n; i++) list.Add(cat.Samples[i]);
+            return list;
+        }
+
         // ----- 回收站 -----
 
         private static void QueryRecycle(out long bytes, out long items)
@@ -2274,6 +2419,8 @@ namespace XiaoXuanCleaner
             cat.Files = 0;
             cat.Skipped = 0;
             cat.Scanned = true;
+            cat.Samples.Clear();
+            cat.Detected = string.Empty;
             if (cat.IsRecycleBin)
             {
                 long b, n;
@@ -2290,26 +2437,31 @@ namespace XiaoXuanCleaner
                     cat.Skipped++;
                     continue;
                 }
-                ScanRoot(t.Path, t.Patterns, t.Recursive, cat);
+                ScanRoot(t, cat, true);
             }
+            FinalizeDetected(cat);
         }
 
-        private static void ScanRoot(string root, string[] patterns, bool recurse, JunkCategory cat)
+        private static void ScanRoot(JunkTarget t, JunkCategory cat, bool topLevel)
         {
             try
             {
-                FileInfo[] files = new DirectoryInfo(root).GetFiles();
+                FileInfo[] files = new DirectoryInfo(t.Path).GetFiles();
                 foreach (FileInfo fi in files)
                 {
-                    if (!MatchAny(fi.Name, patterns)) continue;
-                    try
+                    long len;
+                    try { len = fi.Length; }
+                    catch (Exception) { cat.Skipped++; continue; }
+                    if (!MatchesFile(fi.Name, len, t, topLevel)) continue;
+                    cat.Bytes += len;
+                    cat.Files++;
+                    if (cat.CollectSamples && cat.Samples.Count < 3000)
                     {
-                        cat.Bytes += fi.Length;
-                        cat.Files++;
-                    }
-                    catch (Exception)
-                    {
-                        cat.Skipped++;
+                        JunkFileSample s = new JunkFileSample();
+                        s.Name = fi.Name;
+                        s.FullPath = fi.FullName;
+                        s.Bytes = len;
+                        cat.Samples.Add(s);
                     }
                 }
             }
@@ -2317,11 +2469,11 @@ namespace XiaoXuanCleaner
             {
                 cat.Skipped++;
             }
-            if (!recurse) return;
+            if (!t.Recursive) return;
             string[] dirs;
             try
             {
-                dirs = Directory.GetDirectories(root);
+                dirs = Directory.GetDirectories(t.Path);
             }
             catch (Exception)
             {
@@ -2334,7 +2486,13 @@ namespace XiaoXuanCleaner
                 {
                     continue;
                 }
-                ScanRoot(dir, patterns, true, cat);
+                JunkTarget sub = new JunkTarget();
+                sub.Path = dir;
+                sub.Patterns = t.Patterns;
+                sub.Recursive = true;
+                sub.MinBytes = t.MinBytes;
+                sub.SmartExe = t.SmartExe;
+                ScanRoot(sub, cat, false);
             }
         }
 
@@ -2381,10 +2539,12 @@ namespace XiaoXuanCleaner
                     res.SkippedFiles++;
                     continue;
                 }
-                CleanRoot(t.Path, t.Patterns, t.Recursive, res);
+                CleanRoot(t, res, true);
             }
             cat.Bytes = 0;
             cat.Files = 0;
+            cat.Samples.Clear();
+            cat.Detected = string.Empty;
             return res;
         }
 
@@ -2412,17 +2572,20 @@ namespace XiaoXuanCleaner
             }
         }
 
-        private static void CleanRoot(string root, string[] patterns, bool recurse, JunkCleanResult res)
+        private static void CleanRoot(JunkTarget t, JunkCleanResult res, bool topLevel)
         {
-            bool all = patterns == null || patterns.Length == 0;
+            bool all = (t.Patterns == null || t.Patterns.Length == 0) && t.MinBytes <= 0;
             try
             {
-                string[] files = Directory.GetFiles(root);
-                foreach (string file in files)
+                FileInfo[] files = new DirectoryInfo(t.Path).GetFiles();
+                foreach (FileInfo fi in files)
                 {
-                    if (all || MatchAny(Path.GetFileName(file), patterns))
+                    long len;
+                    try { len = fi.Length; }
+                    catch (Exception) { res.SkippedFiles++; continue; }
+                    if (all || MatchesFile(fi.Name, len, t, topLevel))
                     {
-                        TryDeleteFile(file, res);
+                        TryDeleteFile(fi.FullName, res);
                     }
                 }
             }
@@ -2430,11 +2593,11 @@ namespace XiaoXuanCleaner
             {
                 res.SkippedFiles++;
             }
-            if (!recurse) return;
+            if (!t.Recursive) return;
             string[] dirs;
             try
             {
-                dirs = Directory.GetDirectories(root);
+                dirs = Directory.GetDirectories(t.Path);
             }
             catch (Exception)
             {
@@ -2444,7 +2607,13 @@ namespace XiaoXuanCleaner
             foreach (string dir in dirs)
             {
                 if (IsReparse(dir)) continue;
-                CleanRoot(dir, patterns, true, res);
+                JunkTarget sub = new JunkTarget();
+                sub.Path = dir;
+                sub.Patterns = t.Patterns;
+                sub.Recursive = true;
+                sub.MinBytes = t.MinBytes;
+                sub.SmartExe = t.SmartExe;
+                CleanRoot(sub, res, false);
                 if (all)
                 {
                     try
@@ -2499,7 +2668,7 @@ namespace XiaoXuanCleaner
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.Ui(9.5F);
-            ClientSize = new Size(Theme.S(860), Theme.S(680));
+            ClientSize = new Size(Theme.S(860), Theme.S(750));
             MinimumSize = new Size(Theme.S(700), Theme.S(480));
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
@@ -2531,7 +2700,7 @@ namespace XiaoXuanCleaner
             title.Location = new Point(Theme.S(18), Theme.S(9));
             top.Controls.Add(title);
             Label sub = new Label();
-            sub.Text = "自动扫描无用的临时文件、软件缓存、系统缓存与回收站垃圾 · 清理前弹窗确认，清理后不可恢复";
+            sub.Text = "自动扫描无用的临时文件、软件缓存、系统缓存、回收站垃圾，以及下载的安装包与大文件 · 清理前弹窗确认，清理后不可恢复";
             sub.AutoSize = false;
             sub.AutoEllipsis = true;
             sub.Font = Theme.Ui(9F);
@@ -2881,10 +3050,22 @@ namespace XiaoXuanCleaner
             {
                 row.Size.Text = "扫描中…";
                 row.Size.ForeColor = Theme.TextFaint;
+                row.Desc.Text = c.Description;
+                row.Desc.ForeColor = Theme.TextMuted;
                 return;
             }
             row.Size.Text = JunkCleaner.FormatSize(c.Bytes);
             row.Size.ForeColor = c.HasJunk ? Theme.Text : Theme.TextFaint;
+            if (c.Detected.Length > 0)
+            {
+                row.Desc.Text = c.Detected;
+                row.Desc.ForeColor = Theme.Cyan;
+            }
+            else
+            {
+                row.Desc.Text = c.Description;
+                row.Desc.ForeColor = Theme.TextMuted;
+            }
         }
 
         private void UpdateRowsAll()
@@ -2986,11 +3167,24 @@ namespace XiaoXuanCleaner
                 totalFiles += c.Files;
                 if (c.Risk != "安全") hasCaution = true;
                 body.AppendLine("  · [" + c.Risk + "] " + c.Name + " —— " + JunkCleaner.FormatSize(c.Bytes) + "（" + c.Files + " 项）");
+                if (c.Samples.Count > 0)
+                {
+                    int shown = Math.Min(6, c.Samples.Count);
+                    for (int i = 0; i < shown; i++)
+                    {
+                        JunkFileSample s = c.Samples[i];
+                        body.AppendLine("      - " + s.Name + "（" + JunkCleaner.FormatSize(s.Bytes) + "）");
+                    }
+                    if (c.Files > shown)
+                    {
+                        body.AppendLine("      … 其余 " + (c.Files - shown) + " 个文件（按大小排序，仅列出最大的 " + shown + " 个）");
+                    }
+                }
             }
             body.AppendLine();
             if (hasCaution)
             {
-                body.AppendLine("注意：包含「谨慎」类别（回收站清空后无法还原；Windows 更新缓存删除后下次更新会自动重新下载）。");
+                body.AppendLine("注意：包含「谨慎」类别（回收站清空后无法还原；Windows 更新缓存删除后下次更新会自动重新下载；下载的安装包与大文件删除后无法恢复，请确认其中没有还要用到的安装包 / 压缩包 / 游戏文件）。");
             }
             body.AppendLine("正在被程序占用的文件会自动跳过；建议先关闭浏览器等正在缓存的应用。");
             if (!GeekDialog.Confirm(this, "确认清理垃圾（" + JunkCleaner.FormatSize(total) + "）", body.ToString(), "允许清理", true))
@@ -3109,10 +3303,10 @@ namespace XiaoXuanCleaner
                 "按关键词搜索注册表：卸载登记项（DisplayName）与 SOFTWARE 下同名一级子键。",
                 "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\"]}"));
             list.Add(Spec("scan_junk",
-                "扫描电脑中的系统垃圾与软件缓存（临时文件、浏览器缓存、系统缩略图/着色器缓存、错误报告、开发工具缓存、回收站、Windows 更新缓存），按类别返回 id、名称、风险等级（安全/谨慎）、可清理大小与项目数。只读，不会删除任何内容。",
+                "扫描电脑中的系统垃圾与软件缓存（临时文件、浏览器缓存、系统缩略图/着色器缓存、错误报告、开发工具缓存、下载的安装包与大文件、回收站、Windows 更新缓存），按类别返回 id、名称、风险等级（安全/谨慎）、可清理大小与项目数；downloads 类别还会返回检测到的具体文件名与大小。只读，不会删除任何内容。",
                 "{\"type\":\"object\",\"properties\":{},\"required\":[]}"));
             list.Add(Spec("clean_junk",
-                "清理扫描出的系统垃圾与缓存（不进入回收站，不可恢复）。categories 填 'safe'（只清理全部安全类别，推荐）、'all'（含谨慎类别）或 scan_junk 返回的类别 id（逗号分隔，如 temp,browser）。执行前会弹窗汇总各类别大小让用户确认。",
+                "清理扫描出的系统垃圾与缓存（不进入回收站，不可恢复）。categories 填 'safe'（只清理全部安全类别，推荐）、'all'（含谨慎类别）或 scan_junk 返回的类别 id（逗号分隔，如 temp,browser）。执行前会弹窗汇总各类别大小（downloads 等类别还会列出检测到的文件名）让用户确认。",
                 "{\"type\":\"object\",\"properties\":{\"categories\":{\"type\":\"string\",\"description\":\"'safe' | 'all' | 逗号分隔的类别 id\"},\"reason\":{\"type\":\"string\",\"description\":\"清理理由（显示在确认弹窗里）\"}},\"required\":[\"categories\"]}"));
             list.Add(Spec("delete_path",
                 "删除一个文件或文件夹（不可恢复）。只有确认属于待清理软件残留时才调用；执行前会弹窗让用户确认。",
@@ -3810,6 +4004,19 @@ namespace XiaoXuanCleaner
                   .Append("（").Append(c.Risk).Append("）：")
                   .Append(JunkCleaner.FormatSize(c.Bytes)).Append("，").Append(c.Files).Append(" 项 —— ")
                   .AppendLine(c.Description);
+                if (c.Samples.Count > 0)
+                {
+                    int shown = Math.Min(5, c.Samples.Count);
+                    sb.Append("      检测到文件：");
+                    for (int i = 0; i < shown; i++)
+                    {
+                        if (i > 0) sb.Append("、");
+                        JunkFileSample s = c.Samples[i];
+                        sb.Append(s.Name).Append("（").Append(JunkCleaner.FormatSize(s.Bytes)).Append("）");
+                    }
+                    if (c.Files > shown) sb.Append(" 等共 ").Append(c.Files).Append(" 个");
+                    sb.AppendLine();
+                }
             }
             sb.AppendLine();
             sb.AppendLine("合计可清理 " + JunkCleaner.FormatSize(total) + "（" + totalFiles + " 项）。");
@@ -3894,12 +4101,25 @@ namespace XiaoXuanCleaner
             foreach (JunkCategory c in targets)
             {
                 body.AppendLine("  · [" + c.Risk + "] " + c.Name + " —— " + JunkCleaner.FormatSize(c.Bytes) + "（" + c.Files + " 项）");
+                if (c.Samples.Count > 0)
+                {
+                    int shown = Math.Min(6, c.Samples.Count);
+                    for (int i = 0; i < shown; i++)
+                    {
+                        JunkFileSample s = c.Samples[i];
+                        body.AppendLine("      - " + s.Name + "（" + JunkCleaner.FormatSize(s.Bytes) + "）");
+                    }
+                    if (c.Files > shown)
+                    {
+                        body.AppendLine("      … 其余 " + (c.Files - shown) + " 个文件（按大小排序，仅列出最大的 " + shown + " 个）");
+                    }
+                }
             }
             body.AppendLine();
             body.AppendLine("理由：" + (reason.Length > 0 ? reason : "清理无用的缓存与临时文件"));
             if (caution)
             {
-                body.AppendLine("注意：包含「谨慎」类别，请确认回收站 / Windows 更新缓存中可以清除。");
+                body.AppendLine("注意：包含「谨慎」类别，请确认回收站 / Windows 更新缓存 / 下载的安装包与大文件（downloads）中可以清除。");
             }
             body.AppendLine("正在被占用的文件会被自动跳过。");
             if (!ctx.Confirm("AI Agent · 清理垃圾确认", body.ToString(), "允许清理"))
@@ -4149,7 +4369,7 @@ namespace XiaoXuanCleaner
             sb.AppendLine("5. 修改注册表只允许 SOFTWARE 下的软件专属键、卸载登记项（...\\CurrentVersion\\Uninstall\\<项>）或开机启动项（...\\CurrentVersion\\Run 下的值）。");
             sb.AppendLine("6. 回复用简洁中文，用短列表列出：发现了什么、做了什么、结果、建议下一步。不要编造工具没返回的信息。");
             sb.AppendLine("7. 一次可以调用多个工具；不需要工具时直接回答。");
-            sb.AppendLine("8. 用户要清理电脑垃圾 / 缓存 / 释放空间时：先用 scan_junk 查看各类别的大小与风险（安全 / 谨慎）；用户同意清理后调用 clean_junk，一般用 categories=\"safe\"（只清安全类别），只有当用户明确同意清理回收站或 Windows 更新缓存时才用 \"all\" 或对应类别 id；reason 用一句中文说清要清理哪些类别。普通缓存目录不要用 delete_path 逐个删，统一走 clean_junk（它会按类别清理并在执行前弹窗汇总确认）。");
+            sb.AppendLine("8. 用户要清理电脑垃圾 / 缓存 / 释放空间时：先用 scan_junk 查看各类别的大小与风险（安全 / 谨慎）；用户同意清理后调用 clean_junk，一般用 categories=\"safe\"（只清安全类别），只有当用户明确同意清理回收站、Windows 更新缓存或下载的安装包与大文件（downloads）时才用 \"all\" 或对应类别 id；reason 用一句中文说清要清理哪些类别。用户问「有哪些下载的安装包 / 游戏 / 视频软件安装包可以删」时，用 scan_junk 后把 downloads 类别检测到的文件名与大小列给用户看，由用户决定是否清理。普通缓存目录不要用 delete_path 逐个删，统一走 clean_junk（它会按类别清理并在执行前弹窗汇总确认）。");
             if (_focusApp != null)
             {
                 sb.AppendLine();
@@ -4787,7 +5007,7 @@ namespace XiaoXuanCleaner
         private void AppendWelcome()
         {
             AppendLog("欢迎使用 AI Agent 清理助手。\n", Theme.Text);
-            AppendLog("我可以调用本地工具：列出已安装应用、扫描残留、扫描并清理系统垃圾缓存、浏览文件夹、查看/搜索注册表、读取文本文件；删除文件、注册表项或清理垃圾之前都会弹窗让你确认。\n\n", Theme.TextMuted);
+            AppendLog("我可以调用本地工具：列出已安装应用、扫描残留、扫描并清理系统垃圾缓存、检测下载的安装包与大文件、浏览文件夹、查看/搜索注册表、读取文本文件；删除文件、注册表项或清理垃圾之前都会弹窗让你确认。\n\n", Theme.TextMuted);
             if (_focusApp != null && _focusApp.Kind == "桌面")
             {
                 AppendLog("当前焦点应用（列表中选中行）：" + _focusApp.Name + "\n", Theme.Cyan);
@@ -4799,6 +5019,7 @@ namespace XiaoXuanCleaner
             }
             AppendLog("示例：\n", Theme.TextMuted);
             AppendLog("  · 扫描一下电脑里的垃圾和缓存，安全的直接帮我清掉\n", Theme.TextMuted);
+            AppendLog("  · 看看下载文件夹里有哪些安装包、游戏和视频软件安装程序可以删\n", Theme.TextMuted);
             AppendLog("  · 列出已安装的桌面程序，帮我找找占空间大的\n", Theme.TextMuted);
             AppendLog("  · 检查 C:\\Users\\Public\\Documents 下有没有某个软件留下的配置文件夹\n", Theme.TextMuted);
             AppendLog("  · 帮我清理刚扫描出的残留（每次删除 / 清理都会弹窗确认，可以拒绝）\n\n", Theme.TextMuted);
@@ -5014,7 +5235,7 @@ namespace XiaoXuanCleaner
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "v2.5";
+        private const string AppVersion = "v2.6";
 
         private readonly List<AppEntry> _all = new List<AppEntry>();
         private readonly Timer _searchTimer = new Timer();
@@ -5869,7 +6090,7 @@ namespace XiaoXuanCleaner
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
             int subtitleRight = _searchBox.Left - _aiButton.Width - _junkButton.Width - Theme.S(60);
-            TextRenderer.DrawText(g, "小轩清理大师 · 批量卸载桌面程序与 Store 应用、清扫残留、垃圾缓存清理", _subFont,
+            TextRenderer.DrawText(g, "小轩清理大师 · 批量卸载桌面程序与 Store 应用、清扫残留、垃圾缓存与下载安装包检测", _subFont,
                 new Rectangle(titleX, Theme.S(44), Math.Max(0, subtitleRight - titleX), Theme.S(22)), Theme.TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
 
