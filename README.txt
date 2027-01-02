@@ -1,10 +1,10 @@
-应用卸载工具 AppUninstaller v2.4（极客版 · 含 AI Agent 清理助手）
+小轩清理大师 v2.4（极客版 · 含 AI Agent 清理助手）
 ================================
 
 文件说明
 --------------------------------
-AppUninstaller-v2.exe   主程序（Windows 图形界面，双击运行）
-AppUninstaller-v2.cs    源码（需要重新编译时使用）
+小轩清理大师.exe        主程序（Windows 图形界面，双击运行）
+小轩清理大师.cs         源码（需要重新编译时使用）
 README.txt              本说明
 screenshot.png          界面截图（可选）
 
@@ -43,7 +43,9 @@ AI 功能需要能访问你填写的模型 API 地址；使用本地 Ollama 可�
 界面功能
 --------------------------------
 搜索框          按名称 / 原名 / 包名 / 发布者实时筛选（Ctrl+F 聚焦，Esc 清空）
-类型筛选        全部 / 桌面程序 / Store 应用，按钮上显示各自数量
+类型筛选        全部 / 桌面程序 / Store 应用（普通 Store 应用）/
+                系统组件（受保护的特殊类型：框架 + 系统归为一类），
+                按钮上显示各自数量
 全选 / 清空选择 一键勾选或取消当前显示的条目（全选会跳过受保护组件）
 列表            勾选框多选；点击列头按该列排序；可拖动调整列宽与列顺序；
                 行悬停高亮；悬停名称显示原名 / 发布者 / 安装位置 / 包名
@@ -159,7 +161,7 @@ Agent 工作方式（与 Agent 框架一致的循环）：
       （...\CurrentVersion\Uninstall\<项>）与开机启动项值；SOFTWARE\Microsoft、
       SOFTWARE\Classes、SOFTWARE\Policies 等系统区域一律拒绝；
       Run / RunOnce / Uninstall 容器键本身不可删除
-  · 配置（含 API Key）保存在本机 %APPDATA%\AppUninstaller\ai.cfg，
+  · 配置（含 API Key）保存在本机 %APPDATA%\小轩清理大师\ai.cfg，
     不写入程序目录；分享程序或截图时不要带上该文件 / Key。
   · 请求只发往你填写的 API 地址；Ollama 本地模型可完全离线。
 
@@ -189,7 +191,7 @@ Agent 工作方式（与 Agent 框架一致的循环）：
 --------------------------------
 在 exe 所在目录打开 PowerShell 或命令提示符，执行：
 
-& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:AppUninstaller-v2.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll .\AppUninstaller-v2.cs
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:小轩清理大师.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll .\小轩清理大师.cs
 
 32 位系统请把 Framework64 改为 Framework。
 如只想以普通权限试跑界面，可加 /define:NO_ELEVATION 编译参数。

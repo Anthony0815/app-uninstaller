@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace AppUninstaller
+namespace XiaoXuanCleaner
 {
     // ---------- 外观主题（GitHub Dark / Primer 配色） ----------
 
@@ -1334,7 +1334,7 @@ namespace AppUninstaller
         }
     }
 
-    // ---------- AI 配置（保存在本机 %APPDATA%\AppUninstaller\ai.cfg） ----------
+    // ---------- AI 配置（保存在本机 %APPDATA%\小轩清理大师\ai.cfg） ----------
 
     internal sealed class AiPreset
     {
@@ -1377,7 +1377,7 @@ namespace AppUninstaller
 
         public static string ConfigDir()
         {
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AppUninstaller");
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "小轩清理大师");
         }
 
         public static string ConfigPath()
@@ -2734,7 +2734,7 @@ namespace AppUninstaller
         private string BuildSystemPrompt()
         {
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("你是 AppUninstaller（一款 Windows 应用卸载工具）内置的 AI Agent 清理助手，运行在用户的 Windows 电脑上。");
+            sb.AppendLine("你是小轩清理大师（一款 Windows 应用卸载与清理工具）内置的 AI Agent 清理助手，运行在用户的 Windows 电脑上。");
             sb.AppendLine("你可以调用本地工具读取已安装应用、扫描残留、浏览文件与注册表，并在用户确认后删除残留文件 / 注册表项。");
             sb.AppendLine();
             sb.AppendLine("工作原则：");
@@ -2846,7 +2846,7 @@ namespace AppUninstaller
         public AiSettingsForm(AiConfig cfg)
         {
             _cfg = cfg;
-            Text = "AI Agent 设置 · AppUninstaller";
+            Text = "AI Agent 设置 · 小轩清理大师";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -2925,7 +2925,7 @@ namespace AppUninstaller
             _hint.Font = Theme.Ui(9F);
             _hint.ForeColor = Theme.TextMuted;
             _hint.BackColor = Color.Transparent;
-            _hint.Text = "配置保存在本机 %APPDATA%\\AppUninstaller\\ai.cfg，不会写入程序目录。\n所有请求只发送到你填写的 API 地址；删除类操作执行前都会弹窗请你确认。\n本地 Ollama 可留空 API Key；连接失败时请检查地址、模型名与密钥。";
+            _hint.Text = "配置保存在本机 %APPDATA%\\小轩清理大师\\ai.cfg，不会写入程序目录。\n所有请求只发送到你填写的 API 地址；删除类操作执行前都会弹窗请你确认。\n本地 Ollama 可留空 API Key；连接失败时请检查地址、模型名与密钥。";
             Controls.Add(_hint);
 
             // 按钮
@@ -3159,7 +3159,7 @@ namespace AppUninstaller
             _runner = new AgentRunner(_cfg, main, focusApp, ConfirmOnUi);
             _runner.Log = delegate(string text, Color color) { AppendLog(text, color); };
 
-            Text = "AI Agent 清理助手 · AppUninstaller";
+            Text = "AI Agent 清理助手 · 小轩清理大师";
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.Ui(9.5F);
@@ -3601,7 +3601,7 @@ namespace AppUninstaller
         private readonly Timer _searchTimer = new Timer();
         private readonly Timer _cursorTimer = new Timer();
 
-        private int _filter;      // 0=全部 1=桌面 2=Store
+        private int _filter;      // 0=全部 1=桌面 2=Store 3=系统组件（框架+系统）
         private int _shown;
         private int _loadGeneration;
         private int _loadingParts;
@@ -3616,7 +3616,7 @@ namespace AppUninstaller
         private int _uninstallDone;
         private string _uninstallCurrent = string.Empty;
 
-        private readonly Font _titleFont = Theme.MonoBold(15F);
+        private readonly Font _titleFont = Theme.UiBold(15F);
         private readonly Font _subFont = Theme.Ui(9.5F);
         private readonly Font _headerFont = Theme.MonoBold(9F);
         private readonly Font _chipFont = Theme.MonoBold(8F);
@@ -3637,10 +3637,11 @@ namespace AppUninstaller
         private readonly FlatButton _filterAll = new FlatButton("全部", 84, 30);
         private readonly FlatButton _filterDesktop = new FlatButton("桌面程序", 104, 30);
         private readonly FlatButton _filterStore = new FlatButton("Store 应用", 104, 30);
+        private readonly FlatButton _filterSpecial = new FlatButton("系统组件", 104, 30);
         private readonly FlatButton _selectAll = new FlatButton("全选", 56, 30);
-        private readonly FlatButton _clearSelection = new FlatButton("清空选择", 84, 30);
+        private readonly FlatButton _clearSelection = new FlatButton("清空", 56, 30);
         private readonly ToggleCheck _silent = new ToggleCheck("静默卸载");
-        private readonly ToggleCheck _provisioned = new ToggleCheck("移除 Store 预装包");
+        private readonly ToggleCheck _provisioned = new ToggleCheck("移除预装包");
         private readonly FlatButton _refresh = new FlatButton("刷新", 76, 30);
         private readonly FlatButton _forceDelete = new FlatButton("强制删除", 104, 30);
         private readonly FlatButton _aiButton = new FlatButton("AI 助手", 96, 30);
@@ -3655,7 +3656,7 @@ namespace AppUninstaller
 
         public MainForm()
         {
-            Text = "AppUninstaller " + AppVersion + " // 应用卸载工具";
+            Text = "小轩清理大师 " + AppVersion + " // 应用卸载与清理工具";
             Font = Theme.Ui(9.5F);
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(Theme.S(1200), Theme.S(740));
@@ -3932,6 +3933,7 @@ namespace AppUninstaller
             _filterAll.Margin = new Padding(0);
             _filterDesktop.Margin = new Padding(Theme.S(6), 0, 0, 0);
             _filterStore.Margin = new Padding(Theme.S(6), 0, 0, 0);
+            _filterSpecial.Margin = new Padding(Theme.S(6), 0, 0, 0);
             _selectAll.Margin = new Padding(0);
             _clearSelection.Margin = new Padding(Theme.S(6), 0, 0, 0);
             _silent.Margin = new Padding(0, Theme.S(3), 0, 0);
@@ -3940,12 +3942,14 @@ namespace AppUninstaller
             _filterAll.Click += delegate { SetFilter(0); };
             _filterDesktop.Click += delegate { SetFilter(1); };
             _filterStore.Click += delegate { SetFilter(2); };
+            _filterSpecial.Click += delegate { SetFilter(3); };
             _selectAll.Click += delegate { SetAllChecked(true); };
             _clearSelection.Click += delegate { SetAllChecked(false); };
 
             _leftTools.Controls.Add(_filterAll);
             _leftTools.Controls.Add(_filterDesktop);
             _leftTools.Controls.Add(_filterStore);
+            _leftTools.Controls.Add(_filterSpecial);
             _leftTools.Controls.Add(NewSeparator());
             _leftTools.Controls.Add(_selectAll);
             _leftTools.Controls.Add(_clearSelection);
@@ -3955,6 +3959,9 @@ namespace AppUninstaller
 
             _tip.BackColor = Theme.Panel;
             _tip.ForeColor = Theme.Text;
+            _tip.SetToolTip(_filterDesktop, "只看桌面程序");
+            _tip.SetToolTip(_filterStore, "只看普通 Microsoft Store 应用");
+            _tip.SetToolTip(_filterSpecial, "把受保护的特殊类型分在一起：Windows 系统组件 + 运行库框架");
             _tip.SetToolTip(_silent, "优先使用程序自带的静默卸载命令（MSI 程序始终静默）");
             _tip.SetToolTip(_provisioned, "同时从系统映像移除该 Store 应用，新用户不再预装");
             _tip.SetToolTip(_search, "按名称或发布者筛选（Ctrl+F 聚焦，Esc 清空）");
@@ -4004,7 +4011,7 @@ namespace AppUninstaller
         {
             Panel sep = new Panel();
             sep.Size = new Size(Math.Max(1, Theme.S(1)), Theme.S(16));
-            sep.Margin = new Padding(Theme.S(14), Theme.S(7), Theme.S(14), Theme.S(7));
+            sep.Margin = new Padding(Theme.S(8), Theme.S(7), Theme.S(8), Theme.S(7));
             sep.BackColor = Theme.Border;
             return sep;
         }
@@ -4365,7 +4372,7 @@ namespace AppUninstaller
                 g.FillRectangle(bar, barX, barY, Math.Max(2, Theme.S(4)), barH);
             }
 
-            string title = "APP_UNINSTALLER";
+            string title = "小轩清理大师";
             Size titleSize = TextRenderer.MeasureText(g, title, _titleFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding);
             int titleX = barX + Theme.S(20);
             Rectangle titleRect = new Rectangle(titleX, Theme.S(9), titleSize.Width + Theme.S(6), Theme.S(32));
@@ -4421,7 +4428,7 @@ namespace AppUninstaller
                 new Rectangle(badge.X + Theme.S(10) + dot + Theme.S(6), badge.Y, badgeSize.Width + Theme.S(2), chipH), badgeColor,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
-            TextRenderer.DrawText(g, "应用卸载工具 · 批量卸载桌面程序与 Microsoft Store 应用", _subFont,
+            TextRenderer.DrawText(g, "小轩清理大师 · 批量卸载桌面程序与 Microsoft Store 应用、清扫残留", _subFont,
                 new Rectangle(titleX, Theme.S(44), Math.Max(0, w - titleX - _searchBox.Width - Theme.S(48)), Theme.S(22)), Theme.TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
 
@@ -4981,28 +4988,36 @@ namespace AppUninstaller
         {
             int desktop = 0;
             int store = 0;
+            int special = 0;
             foreach (AppEntry app in _all)
             {
                 if (app.Kind == "桌面")
                 {
                     desktop++;
                 }
-                else
+                else if (app.Kind == "Store")
                 {
                     store++;
+                }
+                else
+                {
+                    special++;
                 }
             }
 
             _filterAll.Text = "全部 " + _all.Count;
             _filterDesktop.Text = "桌面程序 " + desktop;
             _filterStore.Text = "Store 应用 " + store;
+            _filterSpecial.Text = "系统组件 " + special;
             FitButton(_filterAll, 84);
             FitButton(_filterDesktop, 104);
             FitButton(_filterStore, 104);
+            FitButton(_filterSpecial, 104);
 
             StyleToggle(_filterAll, _filter == 0);
             StyleToggle(_filterDesktop, _filter == 1);
             StyleToggle(_filterStore, _filter == 2);
+            StyleToggle(_filterSpecial, _filter == 3);
         }
 
         private static void FitButton(FlatButton button, int minWidth)
@@ -5045,7 +5060,11 @@ namespace AppUninstaller
                     {
                         continue;
                     }
-                    if (_filter == 2 && app.Kind == "桌面")
+                    if (_filter == 2 && app.Kind != "Store")
+                    {
+                        continue;
+                    }
+                    if (_filter == 3 && app.Kind != "框架" && app.Kind != "系统")
                     {
                         continue;
                     }
@@ -5124,6 +5143,7 @@ namespace AppUninstaller
             _filterAll.Enabled = !_busy && !_scanning;
             _filterDesktop.Enabled = !_busy && !_scanning;
             _filterStore.Enabled = !_busy && !_scanning;
+            _filterSpecial.Enabled = !_busy && !_scanning;
 
             _uninstall.Text = selected > 0 ? "卸载选中 (" + selected + ")" : "卸载选中";
             _uninstall.Enabled = selected > 0 && !locked;
