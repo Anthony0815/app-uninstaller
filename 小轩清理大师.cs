@@ -2353,10 +2353,6 @@ namespace XiaoXuanCleaner
             cat.Detected = string.Empty;
             if (!cat.CollectSamples || cat.Samples.Count == 0) return;
             cat.Samples.Sort(delegate(JunkFileSample a, JunkFileSample b) { return b.Bytes.CompareTo(a.Bytes); });
-            if (cat.Samples.Count > 80)
-            {
-                cat.Samples.RemoveRange(80, cat.Samples.Count - 80);
-            }
             StringBuilder sb = new StringBuilder();
             sb.Append("检测到 ").Append(cat.Files).Append(" 个文件：");
             int n = Math.Min(3, cat.Samples.Count);
@@ -2376,6 +2372,43 @@ namespace XiaoXuanCleaner
             int n = Math.Min(max, cat.Samples.Count);
             for (int i = 0; i < n; i++) list.Add(cat.Samples[i]);
             return list;
+        }
+
+        private static bool IsWithinTargets(JunkCategory cat, string full)
+        {
+            foreach (JunkTarget t in cat.Targets)
+            {
+                string root;
+                try { root = Path.GetFullPath(t.Path).TrimEnd('\\'); }
+                catch (Exception) { continue; }
+                if (root.Length < 4 || !IsSafeRoot(root)) continue;
+                if (!full.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!t.Recursive && full.Substring(root.Length + 1).IndexOf('\\') >= 0) continue;
+                return true;
+            }
+            return false;
+        }
+
+        // 只删除用户勾选的单个文件（用于「下载的安装包与大文件」的选择性删除）
+        public static JunkCleanResult DeleteSamples(JunkCategory cat, List<JunkFileSample> items)
+        {
+            JunkCleanResult res = new JunkCleanResult();
+            if (cat == null || items == null) return res;
+            foreach (JunkFileSample s in items)
+            {
+                if (s == null || string.IsNullOrEmpty(s.FullPath))
+                {
+                    res.SkippedFiles++;
+                    continue;
+                }
+                string full;
+                try { full = Path.GetFullPath(s.FullPath); }
+                catch (Exception) { res.SkippedFiles++; continue; }
+                if (!IsWithinTargets(cat, full)) { res.SkippedFiles++; continue; }
+                if (!File.Exists(full)) { res.SkippedFiles++; continue; }
+                TryDeleteFile(full, res);
+            }
+            return res;
         }
 
         // ----- 回收站 -----
@@ -2455,7 +2488,7 @@ namespace XiaoXuanCleaner
                     if (!MatchesFile(fi.Name, len, t, topLevel)) continue;
                     cat.Bytes += len;
                     cat.Files++;
-                    if (cat.CollectSamples && cat.Samples.Count < 3000)
+                    if (cat.CollectSamples && cat.Samples.Count < 5000)
                     {
                         JunkFileSample s = new JunkFileSample();
                         s.Name = fi.Name;
@@ -2645,6 +2678,7 @@ namespace XiaoXuanCleaner
             public Label Desc;
             public Label Size;
             public Label Risk;
+            public FlatButton Pick;
         }
 
         private readonly MainForm _main;
@@ -2901,6 +2935,17 @@ namespace XiaoXuanCleaner
                 desc.SetBounds(Theme.S(64), Theme.S(35), Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124)), Theme.S(20));
                 row.Desc = desc;
 
+                FlatButton pick = null;
+                if (cat.CollectSamples)
+                {
+                    pick = new FlatButton("选择文件", 84, 26);
+                    pick.Font = Theme.UiBold(8.5F);
+                    pick.SetColors(Theme.Panel, Theme.PanelHover, Theme.Border, Theme.Cyan, Theme.Accent, true);
+                    pick.SetBounds(rowW - Theme.S(112) - Theme.S(10) - pick.Width, Theme.S(32), pick.Width, pick.Height);
+                    pick.Click += delegate { OpenFilePicker(cat); };
+                    row.Pick = pick;
+                }
+
                 Label size = new Label();
                 size.Text = "扫描中…";
                 size.AutoSize = false;
@@ -2938,6 +2983,7 @@ namespace XiaoXuanCleaner
                 box.Controls.Add(desc);
                 box.Controls.Add(size);
                 box.Controls.Add(risk);
+                if (pick != null) box.Controls.Add(pick);
                 _listHost.Controls.Add(box);
 
                 _rows.Add(row);
@@ -2957,9 +3003,14 @@ namespace XiaoXuanCleaner
             foreach (JunkRow r in _rows)
             {
                 r.Box.SetBounds(Theme.S(16), r.Box.Top, rowW, Theme.S(64));
-                r.Desc.SetBounds(Theme.S(64), Theme.S(35), Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124)), Theme.S(20));
+                int descRightExtra = r.Pick != null ? r.Pick.Width + Theme.S(18) : 0;
+                r.Desc.SetBounds(Theme.S(64), Theme.S(35), Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124) - descRightExtra), Theme.S(20));
                 r.Size.SetBounds(rowW - Theme.S(112), Theme.S(9), Theme.S(96), Theme.S(24));
                 r.Risk.SetBounds(rowW - Theme.S(112), Theme.S(36), Theme.S(96), Theme.S(18));
+                if (r.Pick != null)
+                {
+                    r.Pick.SetBounds(rowW - Theme.S(112) - Theme.S(10) - r.Pick.Width, Theme.S(32), r.Pick.Width, r.Pick.Height);
+                }
             }
         }
 
@@ -3052,8 +3103,10 @@ namespace XiaoXuanCleaner
                 row.Size.ForeColor = Theme.TextFaint;
                 row.Desc.Text = c.Description;
                 row.Desc.ForeColor = Theme.TextMuted;
+                if (row.Pick != null) row.Pick.Enabled = false;
                 return;
             }
+            if (row.Pick != null) row.Pick.Enabled = c.Samples.Count > 0;
             row.Size.Text = JunkCleaner.FormatSize(c.Bytes);
             row.Size.ForeColor = c.HasJunk ? Theme.Text : Theme.TextFaint;
             if (c.Detected.Length > 0)
@@ -3247,6 +3300,23 @@ namespace XiaoXuanCleaner
             }));
         }
 
+        private void OpenFilePicker(JunkCategory cat)
+        {
+            if (_scanning || _cleaning || cat == null) return;
+            if (cat.Samples.Count == 0)
+            {
+                GeekDialog.Info(this, "没有检测到文件", "这一类当前没有扫描出可选择的文件。", false);
+                return;
+            }
+            using (JunkFilesForm form = new JunkFilesForm(cat))
+            {
+                if (form.ShowDialog(this) == DialogResult.OK)
+                {
+                    StartScan();
+                }
+            }
+        }
+
         private void OpenAi()
         {
             if (_scanning || _cleaning) return;
@@ -3254,6 +3324,404 @@ namespace XiaoXuanCleaner
             {
                 form.ShowDialog(this);
             }
+        }
+    }
+
+    // ---------- 文件选择删除窗口（「下载的安装包与大文件」逐文件勾选删除） ----------
+
+    internal sealed class JunkFilesForm : Form
+    {
+        private sealed class FileRow
+        {
+            public JunkFileSample Sample;
+            public Panel Box;
+            public ToggleCheck Check;
+            public Label Name;
+            public Label PathLabel;
+            public Label Size;
+        }
+
+        private readonly JunkCategory _cat;
+        private readonly List<JunkFileSample> _items = new List<JunkFileSample>();
+        private readonly List<FileRow> _rows = new List<FileRow>();
+        private readonly Panel _listHost = new Panel();
+        private readonly Label _summary = new Label();
+        private readonly FlatButton _allBtn = new FlatButton("全选", 72, 30);
+        private readonly FlatButton _noneBtn = new FlatButton("清空", 72, 30);
+        private readonly FlatButton _deleteBtn = new FlatButton("删除选中", 128, 32);
+        private readonly FlatButton _cancelBtn = new FlatButton("取消", 88, 32);
+        private bool _deleting;
+
+        public JunkFilesForm(JunkCategory cat)
+        {
+            _cat = cat;
+            Text = "选择要删除的文件 · 小轩清理大师";
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.Ui(9.5F);
+            ClientSize = new Size(Theme.S(820), Theme.S(620));
+            MinimumSize = new Size(Theme.S(640), Theme.S(440));
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            KeyPreview = true;
+
+            _items.AddRange(cat.Samples);
+            _items.Sort(delegate(JunkFileSample a, JunkFileSample b) { return b.Bytes.CompareTo(a.Bytes); });
+            int cw = ClientSize.Width;
+
+            Panel top = new Panel();
+            top.Dock = DockStyle.Top;
+            top.Height = Theme.S(64);
+            top.Width = cw;
+            top.BackColor = Theme.Bg;
+            top.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, top.Height - 1, top.Width, top.Height - 1);
+                }
+            };
+            Label title = new Label();
+            title.Text = "选择要删除的文件 // " + cat.Name;
+            title.AutoSize = true;
+            title.Font = Theme.MonoBold(11F);
+            title.ForeColor = Theme.Cyan;
+            title.BackColor = Color.Transparent;
+            title.Location = new Point(Theme.S(18), Theme.S(9));
+            top.Controls.Add(title);
+            Label sub = new Label();
+            sub.Text = "勾选要删除的文件后点「删除选中」——只有勾选的文件会被删除（不进入回收站，删除后无法恢复）";
+            sub.AutoSize = false;
+            sub.AutoEllipsis = true;
+            sub.Font = Theme.Ui(9F);
+            sub.ForeColor = Theme.TextMuted;
+            sub.BackColor = Color.Transparent;
+            sub.Location = new Point(Theme.S(20), Theme.S(35));
+            sub.Size = new Size(cw - Theme.S(40), Theme.S(20));
+            sub.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            top.Controls.Add(sub);
+
+            Panel summaryBar = new Panel();
+            summaryBar.Dock = DockStyle.Top;
+            summaryBar.Height = Theme.S(40);
+            summaryBar.Width = cw;
+            summaryBar.BackColor = Theme.Panel;
+            summaryBar.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, summaryBar.Height - 1, summaryBar.Width, summaryBar.Height - 1);
+                }
+            };
+            _summary.AutoSize = false;
+            _summary.AutoEllipsis = true;
+            _summary.Font = Theme.UiBold(9.5F);
+            _summary.ForeColor = Theme.Text;
+            _summary.BackColor = Color.Transparent;
+            _summary.Location = new Point(Theme.S(18), Theme.S(10));
+            _summary.Size = new Size(cw - Theme.S(36), Theme.S(20));
+            _summary.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _summary.Text = "正在加载文件列表…";
+            summaryBar.Controls.Add(_summary);
+
+            _listHost.Dock = DockStyle.Fill;
+            _listHost.BackColor = Theme.Bg;
+            _listHost.AutoScroll = true;
+            _listHost.Resize += delegate { LayoutRows(); };
+
+            Panel bottom = new Panel();
+            bottom.Dock = DockStyle.Bottom;
+            bottom.Height = Theme.S(64);
+            bottom.Width = cw;
+            bottom.BackColor = Theme.Bg;
+            bottom.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                using (Pen pen = new Pen(Theme.Border))
+                {
+                    pe.Graphics.DrawLine(pen, 0, 0, bottom.Width, 0);
+                }
+            };
+            int btnY = Theme.S(16);
+
+            _allBtn.Font = Theme.UiBold(9F);
+            _allBtn.Location = new Point(Theme.S(18), btnY);
+            _allBtn.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            _allBtn.Click += delegate
+            {
+                if (_deleting) return;
+                foreach (FileRow r in _rows) r.Check.Checked = true;
+            };
+            bottom.Controls.Add(_allBtn);
+
+            _noneBtn.Font = Theme.UiBold(9F);
+            _noneBtn.Location = new Point(Theme.S(18) + _allBtn.Width + Theme.S(8), btnY);
+            _noneBtn.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            _noneBtn.Click += delegate
+            {
+                if (_deleting) return;
+                foreach (FileRow r in _rows) r.Check.Checked = false;
+            };
+            bottom.Controls.Add(_noneBtn);
+
+            int cancelX = cw - Theme.S(16) - _cancelBtn.Width;
+            int deleteX = cancelX - Theme.S(8) - _deleteBtn.Width;
+            _cancelBtn.Font = Theme.UiBold(9F);
+            _cancelBtn.Location = new Point(cancelX, btnY);
+            _cancelBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _cancelBtn.Click += delegate { Close(); };
+            bottom.Controls.Add(_cancelBtn);
+
+            _deleteBtn.Font = Theme.UiBold(9F);
+            _deleteBtn.SetColors(Theme.Danger, Theme.DangerHover, Theme.DangerPressed, Color.White, Theme.Danger, false);
+            _deleteBtn.Location = new Point(deleteX, btnY);
+            _deleteBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _deleteBtn.Click += delegate { OnDeleteClick(); };
+            bottom.Controls.Add(_deleteBtn);
+
+            Label hint = new Label();
+            hint.Text = "按大小从大到小排序 · 显示文件名、所在文件夹与大小";
+            hint.AutoSize = false;
+            hint.AutoEllipsis = true;
+            hint.Font = Theme.Ui(8.5F);
+            hint.ForeColor = Theme.TextFaint;
+            hint.BackColor = Color.Transparent;
+            hint.TextAlign = ContentAlignment.MiddleLeft;
+            hint.Location = new Point(_noneBtn.Right + Theme.S(16), btnY + Theme.S(4));
+            hint.Size = new Size(Math.Max(Theme.S(80), deleteX - _noneBtn.Right - Theme.S(24)), Theme.S(24));
+            hint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            bottom.Controls.Add(hint);
+
+            Controls.Add(_listHost);
+            Controls.Add(bottom);
+            Controls.Add(summaryBar);
+            Controls.Add(top);
+
+            Shown += delegate
+            {
+                BuildRows();
+                UpdateSummary();
+            };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Native.UseDarkTitleBar(Handle);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape && !_deleting)
+            {
+                e.SuppressKeyPress = true;
+                Close();
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+
+        private void BuildRows()
+        {
+            _listHost.SuspendLayout();
+            _rows.Clear();
+            _listHost.Controls.Clear();
+            int rowH = Theme.S(50);
+            int stride = Theme.S(56);
+            int y = Theme.S(6);
+            int rowW = Math.Max(Theme.S(420), _listHost.ClientSize.Width - Theme.S(32));
+            foreach (JunkFileSample s in _items)
+            {
+                FileRow row = new FileRow();
+                row.Sample = s;
+
+                Panel box = new Panel();
+                box.BackColor = Theme.Panel;
+                box.SetBounds(Theme.S(16), y, rowW, rowH);
+                box.Paint += delegate(object snd, PaintEventArgs pe)
+                {
+                    Panel p = (Panel)snd;
+                    using (Pen pen = new Pen(Theme.Border))
+                    {
+                        pe.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+                    }
+                    using (SolidBrush b = new SolidBrush(Theme.Cyan))
+                    {
+                        pe.Graphics.FillRectangle(b, 0, 0, Math.Max(2, Theme.S(2)), p.Height);
+                    }
+                };
+                row.Box = box;
+
+                ToggleCheck chk = new ToggleCheck(string.Empty);
+                chk.SetBounds(Theme.S(12), Theme.S(11), Theme.S(46), Theme.S(28));
+                chk.Checked = false;
+                chk.CheckedChanged += delegate { UpdateSummary(); };
+                row.Check = chk;
+
+                Label name = new Label();
+                name.Text = s.Name;
+                name.AutoSize = false;
+                name.AutoEllipsis = true;
+                name.Font = Theme.UiBold(9.5F);
+                name.ForeColor = Theme.Text;
+                name.BackColor = Color.Transparent;
+                name.SetBounds(Theme.S(64), Theme.S(6), Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124)), Theme.S(20));
+                row.Name = name;
+
+                Label path = new Label();
+                try { path.Text = System.IO.Path.GetDirectoryName(s.FullPath) ?? string.Empty; }
+                catch (Exception) { path.Text = string.Empty; }
+                path.AutoSize = false;
+                path.AutoEllipsis = true;
+                path.Font = Theme.Ui(8F);
+                path.ForeColor = Theme.TextMuted;
+                path.BackColor = Color.Transparent;
+                path.SetBounds(Theme.S(64), Theme.S(27), Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124)), Theme.S(17));
+                row.PathLabel = path;
+
+                Label size = new Label();
+                size.Text = JunkCleaner.FormatSize(s.Bytes);
+                size.AutoSize = false;
+                size.AutoEllipsis = true;
+                size.TextAlign = ContentAlignment.MiddleRight;
+                size.Font = Theme.MonoBold(9.5F);
+                size.ForeColor = Theme.Text;
+                size.BackColor = Color.Transparent;
+                size.SetBounds(rowW - Theme.S(112), Theme.S(13), Theme.S(96), Theme.S(24));
+                row.Size = size;
+
+                EventHandler toggle = delegate
+                {
+                    if (_deleting) return;
+                    row.Check.Checked = !row.Check.Checked;
+                };
+                box.Click += toggle;
+                name.Click += toggle;
+                path.Click += toggle;
+                size.Click += toggle;
+
+                box.Controls.Add(chk);
+                box.Controls.Add(name);
+                box.Controls.Add(path);
+                box.Controls.Add(size);
+                _listHost.Controls.Add(box);
+                _rows.Add(row);
+                y += stride;
+            }
+            _listHost.AutoScrollMinSize = new Size(0, y + Theme.S(6));
+            _listHost.ResumeLayout();
+            LayoutRows();
+        }
+
+        private void LayoutRows()
+        {
+            if (_rows.Count == 0) return;
+            int w = _listHost.ClientSize.Width;
+            if (w <= Theme.S(100)) return;
+            int rowW = Math.Max(Theme.S(420), w - Theme.S(32));
+            foreach (FileRow r in _rows)
+            {
+                r.Box.SetBounds(Theme.S(16), r.Box.Top, rowW, Theme.S(50));
+                int textW = Math.Max(Theme.S(80), rowW - Theme.S(64) - Theme.S(124));
+                r.Name.SetBounds(Theme.S(64), Theme.S(6), textW, Theme.S(20));
+                r.PathLabel.SetBounds(Theme.S(64), Theme.S(27), textW, Theme.S(17));
+                r.Size.SetBounds(rowW - Theme.S(112), Theme.S(13), Theme.S(96), Theme.S(24));
+            }
+        }
+
+        private void UpdateSummary()
+        {
+            if (IsDisposed) return;
+            int n = 0;
+            long sel = 0;
+            long total = 0;
+            foreach (JunkFileSample s in _items) total += s.Bytes;
+            foreach (FileRow r in _rows)
+            {
+                if (r.Check.Checked)
+                {
+                    n++;
+                    sel += r.Sample.Bytes;
+                }
+            }
+            _summary.Text = "已选 " + n + " 个文件 · " + JunkCleaner.FormatSize(sel)
+                + "　（共检测到 " + _items.Count + " 个文件，合计 " + JunkCleaner.FormatSize(total) + "）";
+            _deleteBtn.Text = n > 0 ? "删除选中（" + n + "）" : "删除选中";
+            _deleteBtn.Enabled = n > 0 && !_deleting;
+            _allBtn.Enabled = !_deleting && _rows.Count > 0;
+            _noneBtn.Enabled = !_deleting && n > 0;
+            _cancelBtn.Enabled = !_deleting;
+        }
+
+        private void OnDeleteClick()
+        {
+            if (_deleting) return;
+            List<JunkFileSample> picked = new List<JunkFileSample>();
+            long total = 0;
+            foreach (FileRow r in _rows)
+            {
+                if (r.Check.Checked)
+                {
+                    picked.Add(r.Sample);
+                    total += r.Sample.Bytes;
+                }
+            }
+            if (picked.Count == 0)
+            {
+                GeekDialog.Info(this, "没有选中文件", "请先勾选要删除的文件。", false);
+                return;
+            }
+            StringBuilder body = new StringBuilder();
+            body.AppendLine("即将删除以下文件（不进入回收站，删除后无法恢复）：");
+            body.AppendLine();
+            int shown = Math.Min(12, picked.Count);
+            for (int i = 0; i < shown; i++)
+            {
+                JunkFileSample s = picked[i];
+                body.AppendLine("  · " + s.Name + "（" + JunkCleaner.FormatSize(s.Bytes) + "）");
+                string dir = null;
+                try { dir = System.IO.Path.GetDirectoryName(s.FullPath); }
+                catch (Exception) { }
+                if (!string.IsNullOrEmpty(dir)) body.AppendLine("      " + dir);
+            }
+            if (picked.Count > shown)
+            {
+                body.AppendLine("  … 其余 " + (picked.Count - shown) + " 个文件");
+            }
+            body.AppendLine();
+            body.AppendLine("共 " + picked.Count + " 个文件，合计 " + JunkCleaner.FormatSize(total) + "；正在被程序占用的文件会自动跳过。");
+            if (!GeekDialog.Confirm(this, "确认删除选中的文件（" + JunkCleaner.FormatSize(total) + "）", body.ToString(), "允许删除", true))
+            {
+                return;
+            }
+            _deleting = true;
+            UpdateSummary();
+            Cursor = Cursors.WaitCursor;
+            JunkCleanResult res;
+            try
+            {
+                res = JunkCleaner.DeleteSamples(_cat, picked);
+            }
+            catch (Exception)
+            {
+                res = new JunkCleanResult();
+                res.SkippedFiles = picked.Count;
+            }
+            Cursor = Cursors.Default;
+            _deleting = false;
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("已删除文件：" + res.RemovedFiles + " 个");
+            sb.AppendLine("已释放空间：" + JunkCleaner.FormatSize(res.FreedBytes));
+            if (res.SkippedFiles > 0)
+            {
+                sb.AppendLine("跳过（正在使用 / 无权限 / 已不存在）：" + res.SkippedFiles + " 个");
+            }
+            sb.AppendLine();
+            sb.AppendLine("返回垃圾清理窗口后会自动重新扫描剩余文件。");
+            GeekDialog.Info(this, "删除完成", sb.ToString(), false);
+            DialogResult = DialogResult.OK;
+            Close();
         }
     }
 
@@ -5235,7 +5703,7 @@ namespace XiaoXuanCleaner
 
     internal sealed class MainForm : Form
     {
-        private const string AppVersion = "v2.6";
+        private const string AppVersion = "v2.7";
 
         private readonly List<AppEntry> _all = new List<AppEntry>();
         private readonly Timer _searchTimer = new Timer();
